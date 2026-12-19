@@ -93,14 +93,14 @@
     letter-spacing: 0.3px;
     padding: 1px 4px;
     border-radius: 3px;
-    background: rgba(56, 189, 248, 0.15);
-    color: rgba(56, 189, 248, 0.9);
+    background: var(--bsky-soft);
+    color: var(--bsky-fg);
     line-height: 1.3;
   }
 
   .platform-tag.nostr {
-    background: rgba(139, 92, 246, 0.15);
-    color: rgba(139, 92, 246, 0.9);
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
   }
 
   .chip-handle {

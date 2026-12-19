@@ -339,9 +339,9 @@
     flex-shrink: 0;
   }
   .nostr-avatar {
-    border-color: rgba(139, 92, 246, 0.4);
-    background: rgba(139, 92, 246, 0.12);
-    color: rgba(139, 92, 246, 0.9);
+    border-color: var(--nostr-border);
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
   }
   .saved-avatar-image {
     width: 100%;
@@ -368,14 +368,14 @@
     letter-spacing: 0.3px;
     padding: 1px 4px;
     border-radius: 3px;
-    background: rgba(56, 189, 248, 0.15);
-    color: rgba(56, 189, 248, 0.9);
+    background: var(--bsky-soft);
+    color: var(--bsky-fg);
     line-height: 1.3;
     flex-shrink: 0;
   }
   .platform-tag.nostr {
-    background: rgba(139, 92, 246, 0.15);
-    color: rgba(139, 92, 246, 0.9);
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
   }
 
   :global(.btn-block) {

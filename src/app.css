@@ -1,24 +1,38 @@
 @import 'tailwindcss';
 
 :root {
-  --bg: #f8fafc;
-  --bg-grad: #f8fafc;
+  color-scheme: light dark;
+  --bg: #f4f6fa;
+  --bg-grad: var(--bg);
   --panel: #ffffff;
-  --panel-hover: #f1f5f9;
-  --panel-soft: #f1f5f9;
+  --panel-hover: #eef2f7;
+  --panel-soft: #f1f4f8;
   --text: #0f172a;
-  --muted: #64748b;
-  --primary: #0284c7;
-  --primary-hover: #0369a1;
-  --success: #16a34a;
-  --warning: #fb923c;
-  --danger: #dc2626;
-  --danger-soft: #fca5a5;
-  --border: #e2e8f0;
+  --text-soft: #334155;
+  --muted: #5b6576;
+  --primary: #0369a1;
+  --primary-hover: #075985;
+  --primary-soft: #e6f2fa;
+  --primary-border: #cfe3f3;
+  --primary-contrast: #ffffff;
+  --success: #15803d;
+  --success-soft: #e9f5ec;
+  --warning: #b45309;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --border: #e3e8ef;
   --border-light: #cbd5e1;
-  --placeholder: #94a3b8;
-  --radius: 12px;
-  --radius-sm: 8px;
+  --placeholder: #8a94a6;
+  --overlay: rgba(15, 23, 42, 0.45);
+  --bsky-soft: #e0f0fa;
+  --bsky-fg: #075985;
+  --nostr-soft: #efe7fc;
+  --nostr-fg: #5b21b6;
+  --nostr-border: #c4b5fd;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.18);
+  --radius: 16px;
+  --radius-sm: 10px;
   --radius-full: 999px;
   --font-2xs: 12px;
   --font-xs: 13px;
@@ -29,6 +43,39 @@
   --font-2xl: 26px;
   --control-size: 44px;
   --control-size-sm: 40px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1220;
+    --panel: #131c2e;
+    --panel-hover: #1a2438;
+    --panel-soft: #0f1828;
+    --text: #e6eaf2;
+    --text-soft: #c5cedb;
+    --muted: #9aa6b8;
+    --primary: #7dd3fc;
+    --primary-hover: #bae6fd;
+    --primary-soft: #0f2a40;
+    --primary-border: #1e4a6e;
+    --primary-contrast: #082f49;
+    --success: #4ade80;
+    --success-soft: #0f2e1c;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --danger-soft: #3b1515;
+    --border: #26324a;
+    --border-light: #33425e;
+    --placeholder: #6b778b;
+    --overlay: rgba(2, 6, 23, 0.65);
+    --bsky-soft: #0f2a40;
+    --bsky-fg: #bae6fd;
+    --nostr-soft: #2a1f4a;
+    --nostr-fg: #ddd6fe;
+    --nostr-border: #5b4b8a;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
 }
 
 body {
@@ -82,7 +129,7 @@ body {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 12px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    box-shadow: var(--shadow-sm);
   }
 
   /* ── Buttons ── */
@@ -106,7 +153,7 @@ body {
 
   .btn-primary {
     background: var(--primary);
-    color: #fff;
+    color: var(--primary-contrast);
     font-weight: 700;
     padding: 7px 18px;
   }
@@ -188,7 +235,7 @@ body {
   }
   .notif-item:last-child { border-bottom: none; }
   .notif-item.unread {
-    background: rgba(2, 132, 199, 0.03);
+    background: var(--primary-soft);
     border-radius: var(--radius-sm);
     padding: 10px 8px;
   }
@@ -374,6 +421,20 @@ body {
     margin-top: 8px;
     font-size: var(--font-xs);
     color: var(--muted);
+  }
+}
+
+/* Compose screen on phones: the action bar sits above the bottom nav, and while typing
+   the bottom nav steps aside so the action bar rides right above the keyboard. */
+@media (max-width: 767px) {
+  body {
+    --action-bar-offset: calc(58px + env(safe-area-inset-bottom));
+  }
+  body:has(.composer-input:focus) {
+    --action-bar-offset: 0px;
+  }
+  body:has(.composer-input:focus) .bottom-nav {
+    display: none !important;
   }
 }
 

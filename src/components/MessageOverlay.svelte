@@ -59,7 +59,7 @@
     border-radius: var(--radius-sm);
     background: var(--panel);
     border: 1px solid var(--border);
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
+    box-shadow: var(--shadow-lg);
     max-width: min(90vw, 420px);
     animation: toast-in 0.2s ease-out;
     pointer-events: auto;
