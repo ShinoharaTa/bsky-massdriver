@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { bskyPostUrl, countGraphemes, findFirstUrl, insertAtSelection, trimPostContent } from "./text";
+import {
+  bskyPostUrl,
+  countGraphemes,
+  findFirstUrl,
+  insertAtSelection,
+  insertHashtagAt,
+  trimPostContent,
+} from "./text";
 
 describe("countGraphemes", () => {
   it("counts emoji sequences as one", () => {
@@ -62,5 +69,17 @@ describe("insertAtSelection", () => {
   });
   it("inserts into empty text without a space", () => {
     expect(insertAtSelection("", "hi", 0, 0)).toEqual({ text: "hi", cursor: 2 });
+  });
+});
+
+describe("insertHashtagAt", () => {
+  it("completes a hashtag being typed", () => {
+    expect(insertHashtagAt("今日 #今", "今日のごはん", 5, 5)).toEqual({ text: "今日 #今日のごはん ", cursor: 11 });
+  });
+  it("appends at the end with spacing", () => {
+    expect(insertHashtagAt("hello", "tag", 5, 5)).toEqual({ text: "hello #tag ", cursor: 11 });
+  });
+  it("inserts in the middle without doubling spaces", () => {
+    expect(insertHashtagAt("a b", "x", 2, 2)).toEqual({ text: "a #x b", cursor: 5 });
   });
 });

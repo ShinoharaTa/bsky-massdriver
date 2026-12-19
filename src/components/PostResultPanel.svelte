@@ -6,152 +6,211 @@
   let {
     results,
     onDismiss,
+    onRetry,
+    retrying = false,
   }: {
     results: MultiPostResult[];
     onDismiss: () => void;
+    onRetry?: (accountIds: string[]) => void;
+    retrying?: boolean;
   } = $props();
 
   const successCount = $derived(results.filter((r) => r.success).length);
-  const allSuccess = $derived(successCount === results.length);
+  const failed = $derived(results.filter((r) => !r.success));
+  const summary = $derived(
+    failed.length === 0
+      ? $t("postResult.summaryAll", { count: successCount })
+      : successCount === 0
+        ? $t("postResult.summaryFailed")
+        : $t("postResult.summaryPartial", { success: successCount, failed: failed.length })
+  );
 </script>
 
-<div class="post-result-panel">
-  <div class="section-title">
-    <span>{$t("postResult.title")}</span>
-    <span class="badge" class:badge-ok={allSuccess} class:badge-warn={!allSuccess}>
-      {successCount}/{results.length}
-    </span>
+<section class="result card" aria-live="polite">
+  <div class="result-head">
+    <h2>{summary}</h2>
+    <button type="button" class="close" onclick={onDismiss} aria-label={$t("common.close")}>
+      <Icon name="x" size={16} />
+    </button>
   </div>
-  <div class="result-list">
+  <ul class="rows">
     {#each results as result (result.accountId)}
-      <div class="result-row">
-        <span class="result-handle">
-          <span class="result-platform" class:nostr={result.platform === "nostr"}>{result.platform === "nostr" ? "Nostr" : "Bsky"}</span>
-          @{result.handle}
+      <li>
+        <span class="status" class:ok={result.success} aria-hidden="true">
+          <Icon name={result.success ? "check" : "alert"} size={14} />
         </span>
-        {#if result.success}
-          <span class="result-tag ok">
-            <Icon name="check" size={12} /> {$t("postResult.success")}
+        <span class="who">
+          <span class="handle">
+            <span class="platform" class:nostr={result.platform === "nostr"}>{result.platform === "nostr" ? "Nostr" : "Bsky"}</span>
+            @{result.handle}
           </span>
-        {:else}
-          <div class="result-fail-group">
-            <span class="result-tag fail">
-              <Icon name="alert" size={12} /> {$t("postResult.failure")}
-            </span>
-            {#if result.error}
-              <span class="result-error-detail">{result.error}</span>
-            {/if}
-          </div>
+          {#if !result.success && result.error}
+            <span class="error">{result.error}</span>
+          {/if}
+        </span>
+        {#if result.success && result.postUrl}
+          <a
+            class="open"
+            href={result.postUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={$t("postResult.openLabel", { handle: result.handle })}
+          >
+            {$t("postResult.open")}<Icon name="arrow-up-right" size={12} />
+          </a>
         {/if}
-      </div>
+      </li>
     {/each}
-  </div>
-  <div class="result-actions">
-    <button class="btn btn-outline btn-sm" onclick={onDismiss}>{$t("common.close")}</button>
-  </div>
-</div>
+  </ul>
+  {#if failed.length > 0}
+    <div class="failure-foot">
+      <p>{$t("postResult.keptText")}</p>
+      {#if onRetry}
+        <button
+          type="button"
+          class="retry"
+          disabled={retrying}
+          onclick={() => onRetry(failed.map((r) => r.accountId))}
+        >
+          {$t("postResult.retry")}
+        </button>
+      {/if}
+    </div>
+  {/if}
+</section>
 
 <style>
-  .post-result-panel {
-    margin-top: 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 10px 12px;
-    background: var(--panel-soft);
+  .result {
+    padding: 10px 14px 8px;
   }
-
-  .result-list {
+  .result-head {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
-  }
-
-  .result-row {
-    display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: flex-start;
     gap: 8px;
-    padding: 6px 0;
-    border-top: 1px solid var(--border);
-    font-size: var(--font-sm);
   }
-
-  .result-row:first-child {
-    border-top: none;
-    padding-top: 0;
-  }
-
-  .result-handle {
-    color: var(--text);
-    word-break: break-all;
-    min-width: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-
-  .result-platform {
-    font-size: 9px;
+  h2 {
+    margin: 0;
+    font-size: var(--font-base);
     font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.3px;
-    padding: 1px 4px;
-    border-radius: 3px;
-    background: rgba(56, 189, 248, 0.15);
-    color: rgba(56, 189, 248, 0.9);
-    line-height: 1.3;
-    flex-shrink: 0;
   }
-
-  .result-platform.nostr {
-    background: rgba(139, 92, 246, 0.15);
-    color: rgba(139, 92, 246, 0.9);
-  }
-
-  .result-tag {
-    display: inline-flex;
+  .close {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-full);
+    border: none;
+    background: transparent;
+    color: var(--text-soft);
+    display: flex;
     align-items: center;
-    gap: 4px;
-    font-weight: 600;
-    white-space: nowrap;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--border);
+  }
+  .status {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-full);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--danger-soft);
+    color: var(--danger);
     flex-shrink: 0;
   }
-
-  .result-tag.ok {
+  .status.ok {
+    background: var(--success-soft);
     color: var(--success);
   }
-
-  .result-tag.fail {
-    color: var(--danger);
-  }
-
-  .result-fail-group {
+  .who {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    align-items: flex-end;
     gap: 2px;
   }
-
-  .result-error-detail {
-    font-size: var(--font-xs);
-    color: var(--muted);
-    text-align: right;
+  .handle {
+    font-size: var(--font-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .platform {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    background: var(--bsky-soft);
+    color: var(--bsky-fg);
+    margin-right: 4px;
+    vertical-align: 1px;
+  }
+  .platform.nostr {
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
+  }
+  .error {
+    font-size: var(--font-2xs);
+    color: var(--danger);
     word-break: break-word;
   }
-
-  .result-actions {
-    margin-top: 8px;
+  .open {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-light);
+    color: var(--text);
+    font-size: var(--font-xs);
+    font-weight: 600;
+    text-decoration: none;
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
   }
-
-  .badge-ok {
-    color: var(--success);
+  .open:hover {
+    border-color: var(--primary);
+    color: var(--primary);
   }
-
-  .badge-warn {
-    color: var(--warning);
+  .failure-foot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0 4px;
+    border-top: 1px solid var(--border);
+  }
+  .failure-foot p {
+    flex: 1;
+    margin: 0;
+    font-size: var(--font-2xs);
+    color: var(--muted);
+  }
+  .retry {
+    height: 40px;
+    padding: 0 14px;
+    border-radius: var(--radius-full);
+    border: none;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--font-xs);
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .retry:disabled {
+    opacity: 0.5;
   }
 </style>

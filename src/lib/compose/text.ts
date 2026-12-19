@@ -10,9 +10,7 @@ export function countGraphemes(text: string): number {
   if (!text) return 0;
   if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
     segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    let count = 0;
-    for (const _ of segmenter.segment(text)) count++;
-    return count;
+    return Array.from(segmenter.segment(text)).length;
   }
   return Array.from(text).length;
 }
@@ -60,4 +58,31 @@ export function insertAtSelection(
   const needsSpace = before.length > 0 && !/\s$/u.test(before) && !/^\s/u.test(snippet);
   const inserted = `${needsSpace ? " " : ""}${snippet}`;
   return { text: `${before}${inserted}${after}`, cursor: before.length + inserted.length };
+}
+
+// Inserts "#tag " at the cursor. When the cursor is inside a hashtag being typed ("#to|"),
+// that partial tag is replaced instead, so tapping a suggestion completes it.
+export function insertHashtagAt(
+  source: string,
+  tag: string,
+  start: number,
+  end: number
+): { text: string; cursor: number } {
+  const normalized = tag.replace(/^#+/u, "").trim();
+  if (!normalized) return { text: source, cursor: end };
+  const left = source.slice(0, start);
+  const partial = left.match(/(^|\s)#([^\s#]*)$/u);
+  if (partial) {
+    const tokenStart = start - partial[2].length - 1;
+    const rightToken = source.slice(end).match(/^[^\s#]*/u)?.[0] ?? "";
+    const tokenEnd = end + rightToken.length;
+    const replacement = `#${normalized} `;
+    return {
+      text: `${source.slice(0, tokenStart)}${replacement}${source.slice(tokenEnd).replace(/^ /u, "")}`,
+      cursor: tokenStart + replacement.length,
+    };
+  }
+  const nextChar = source.slice(end, end + 1);
+  const trailing = nextChar === "" || !/\s/u.test(nextChar) ? " " : "";
+  return insertAtSelection(source, `#${normalized}${trailing}`, start, end);
 }

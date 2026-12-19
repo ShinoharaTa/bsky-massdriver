@@ -13,6 +13,7 @@
 
 - `features.md` : 現在の機能一覧（要件の土台）
 - `screen-architecture.md` : 画面再構成案と優先度
+- `redesign-2026-12.md` : 日常使い向けの作り直し（投稿画面・リンクカード・ダークモード）
 - `todos.md` : 再設計・実装準備のタスク一覧
 - `mockup.html` : デザイン検討用の静的モック
 - `mockup.css` : モック用スタイル

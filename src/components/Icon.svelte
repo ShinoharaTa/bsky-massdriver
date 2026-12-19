@@ -99,6 +99,18 @@
     <circle cx="12" cy="12" r="10" />
     <line x1="12" y1="16" x2="12" y2="12" />
     <line x1="12" y1="8" x2="12.01" y2="8" />
+  {:else if name === "send"}
+    <path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" />
+  {:else if name === "bookmark"}
+    <path d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2z" />
+  {:else if name === "more"}
+    <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
+  {:else if name === "share"}
+    <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><path d="m16 6-4-4-4 4" /><path d="M12 2v13" />
+  {:else if name === "arrow-up-right"}
+    <path d="M7 17 17 7" /><path d="M8 7h9v9" />
+  {:else if name === "eraser"}
+    <path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l9.6-9.6a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21" /><path d="M22 21H7" /><path d="m5 11 9 9" />
   {/if}
 </svg>
 

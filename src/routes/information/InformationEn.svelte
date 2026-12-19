@@ -24,8 +24,8 @@
         <span>Enter the password you created and your handle (e.g. <code>shino3.bsky.social</code>) to log in.</span>
       </li>
       <li>
-        <strong>Pick accounts and Lift Off!</strong>
-        <span>Just choose the accounts to post to and post. You can also post to multiple accounts at the same time.</span>
+        <strong>Pick accounts and post</strong>
+        <span>Just choose the accounts to post to and tap Post (Ctrl + Enter works on a computer). You can also post to multiple accounts at the same time.</span>
       </li>
     </ol>
     <div class="info-quick-start-cta">
@@ -49,14 +49,14 @@
     <h3>Rich text</h3>
     <ul>
       <li>Start with <code>@</code> to mention a user</li>
-      <li>Enter a URL to create a link card automatically</li>
+      <li>Enter a URL to create a link card automatically (attached images take priority)</li>
       <li>Start with <code>#</code> to make it a hashtag</li>
     </ul>
 
     <h3>Hashtag history &amp; templates</h3>
     <p>
       Hashtags you have used are remembered below the post box, and you can insert them with one tap.<br />
-      You can also save greetings and phrases you use often as "templates" and call them up any time.
+      Save greetings and phrases you use often with the "Templates and tags" button on the compose screen, and call them up any time.
     </p>
 
     <h3>All notifications in one place</h3>
