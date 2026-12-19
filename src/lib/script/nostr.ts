@@ -1,6 +1,6 @@
 import { browser } from "$app/environment";
 import { finalizeEvent, getPublicKey } from "nostr-tools";
-import { decode as nip19Decode, npubEncode, nsecEncode } from "nostr-tools/nip19";
+import { decode as nip19Decode, npubEncode, nsecEncode, noteEncode } from "nostr-tools/nip19";
 import { SimplePool } from "nostr-tools";
 import { hexToBytes } from "nostr-tools/utils";
 import type { NostrStoredAccount } from "./accounts";
@@ -237,6 +237,7 @@ export async function postToNostr(
       handle: account.handle,
       platform: "nostr",
       success: true,
+      postUrl: `https://njump.me/${noteEncode(event.id)}`,
     };
   } catch (error) {
     return {

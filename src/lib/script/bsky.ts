@@ -2,7 +2,8 @@ import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
 
 import { AtpAgent, RichText } from "@atproto/api";
-import type { AtpPersistSessionHandler, AtpSessionData } from "@atproto/api";
+import type { AtpPersistSessionHandler, AtpSessionData, BlobRef } from "@atproto/api";
+import { bskyPostUrl } from "../compose/text";
 import { setMessage } from "../../stores/MassDriver";
 import { translate } from "../i18n";
 import {
@@ -44,6 +45,16 @@ export type MultiPostResult = {
   platform: Platform;
   success: boolean;
   error?: string;
+  /** Web URL of the new post, when it is known */
+  postUrl?: string;
+};
+
+/** A link card to attach when the post has no images */
+export type PostLinkCardInput = {
+  uri: string;
+  title: string;
+  description: string;
+  thumb?: File | null;
 };
 
 export type PostImageInput = {
@@ -637,7 +648,8 @@ export async function deleteManagedPost(accountId: string, postUri: string): Pro
 export async function postToBluesky(
   account: BlueskyStoredAccount,
   text: string,
-  imageFiles: PostImageInput[] = []
+  imageFiles: PostImageInput[] = [],
+  linkCard: PostLinkCardInput | null = null
 ): Promise<MultiPostResult> {
   try {
     const { agent, resume } = createAgentForSession(account);
@@ -677,11 +689,19 @@ export async function postToBluesky(
         $type: "app.bsky.embed.images",
         images,
       };
+    } else if (linkCard) {
+      postPayload.embed = await buildExternalEmbed(agent, linkCard);
     }
 
-    await agent.post(postPayload);
+    const created = await agent.post(postPayload);
 
-    return { accountId: account.id, handle: account.handle, platform: "bluesky", success: true };
+    return {
+      accountId: account.id,
+      handle: account.handle,
+      platform: "bluesky",
+      success: true,
+      postUrl: bskyPostUrl(account.handle, created.uri) ?? undefined,
+    };
   } catch (error) {
     return {
       accountId: account.id,
@@ -691,6 +711,28 @@ export async function postToBluesky(
       error: error instanceof Error ? error.message : "Unknown error",
     };
   }
+}
+
+async function buildExternalEmbed(agent: AtpAgent, card: PostLinkCardInput) {
+  let thumb: BlobRef | undefined;
+  if (card.thumb && card.thumb.size <= BSKY_IMAGE_MAX_BYTES) {
+    try {
+      const buffer = new Uint8Array(await card.thumb.arrayBuffer());
+      const uploaded = await agent.uploadBlob(buffer, { encoding: card.thumb.type || "image/jpeg" });
+      thumb = uploaded.data.blob;
+    } catch {
+      // Post the card without a thumbnail rather than failing the whole post
+    }
+  }
+  return {
+    $type: "app.bsky.embed.external",
+    external: {
+      uri: card.uri,
+      title: card.title,
+      description: card.description,
+      ...(thumb ? { thumb } : {}),
+    },
+  };
 }
 
 export async function post(text: string, imageFiles: PostImageInput[] = []) {

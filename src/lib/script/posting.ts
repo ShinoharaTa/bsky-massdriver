@@ -4,10 +4,15 @@ import {
   isNostrAccount,
   type StoredAccount,
 } from "./accounts";
-import { postToBluesky, type MultiPostResult, type PostImageInput } from "./bsky";
+import {
+  postToBluesky,
+  type MultiPostResult,
+  type PostImageInput,
+  type PostLinkCardInput,
+} from "./bsky";
 import { postToNostr } from "./nostr";
 
-export type { MultiPostResult, PostImageInput };
+export type { MultiPostResult, PostImageInput, PostLinkCardInput };
 
 export function extractHashtags(text: string): string[] {
   const tags = new Set<string>();
@@ -23,13 +28,14 @@ export function extractHashtags(text: string): string[] {
 export async function publishToAccounts(
   text: string,
   accountIds: string[],
-  imageFiles: PostImageInput[] = []
+  imageFiles: PostImageInput[] = [],
+  linkCard: PostLinkCardInput | null = null
 ): Promise<MultiPostResult[]> {
   const allAccounts = readAccounts();
   const targets = allAccounts.filter((a) => accountIds.includes(a.id));
 
   const results = await Promise.all(
-    targets.map((account) => publishToSingleAccount(account, text, imageFiles))
+    targets.map((account) => publishToSingleAccount(account, text, imageFiles, linkCard))
   );
 
   return results;
@@ -38,10 +44,11 @@ export async function publishToAccounts(
 async function publishToSingleAccount(
   account: StoredAccount,
   text: string,
-  imageFiles: PostImageInput[]
+  imageFiles: PostImageInput[],
+  linkCard: PostLinkCardInput | null
 ): Promise<MultiPostResult> {
   if (isBlueskyAccount(account)) {
-    return postToBluesky(account, text, imageFiles);
+    return postToBluesky(account, text, imageFiles, linkCard);
   }
   if (isNostrAccount(account)) {
     return postToNostr(account, text, imageFiles);
