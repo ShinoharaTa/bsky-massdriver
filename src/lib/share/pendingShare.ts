@@ -57,17 +57,31 @@ export function composeShareText(title: string, sharedText: string, sharedUrl: s
   return parts.join("\n").trim();
 }
 
+// Files are stored as plain bytes plus name and type. Some structured-clone implementations
+// turn a File into a Blob and drop its name, so rebuilding the File on load is the safe way.
+type StoredFile = { name: string; type: string; lastModified: number; data: ArrayBuffer };
+type StoredShare = { text: string; files: StoredFile[] };
+
+async function toStoredFile(file: File): Promise<StoredFile> {
+  return { name: file.name, type: file.type, lastModified: file.lastModified, data: await file.arrayBuffer() };
+}
+
+function fromStoredFile(stored: StoredFile | File): File {
+  if (stored instanceof File) return stored; // records saved before this format
+  return new File([stored.data], stored.name, { type: stored.type, lastModified: stored.lastModified });
+}
+
 export async function savePendingShare(share: PendingShare): Promise<void> {
-  const record: PendingShare = { text: share.text, files: share.files };
+  const record: StoredShare = { text: share.text, files: await Promise.all(share.files.map(toStoredFile)) };
   await withStore("readwrite", (store) => store.put(record, RECORD_KEY));
 }
 
 export async function loadPendingShare(): Promise<PendingShare | null> {
-  const record = await withStore<PendingShare | undefined>("readonly", (store) =>
+  const record = await withStore<StoredShare | undefined>("readonly", (store) =>
     store.get(RECORD_KEY)
   );
   if (!record) return null;
-  return { text: record.text ?? "", files: record.files ?? [] };
+  return { text: record.text ?? "", files: (record.files ?? []).map(fromStoredFile) };
 }
 
 export async function clearPendingShare(): Promise<void> {
