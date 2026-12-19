@@ -86,3 +86,26 @@ export function insertHashtagAt(
   const trailing = nextChar === "" || !/\s/u.test(nextChar) ? " " : "";
   return insertAtSelection(source, `#${normalized}${trailing}`, start, end);
 }
+
+// https://bsky.app/profile/<handle or did>/post/<rkey> -> { actor, rkey }
+export function parseBskyPostUrl(url: string): { actor: string; rkey: string } | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname !== "bsky.app" && parsed.hostname !== "www.bsky.app") return null;
+    const match = parsed.pathname.match(/^\/profile\/([^/]+)\/post\/([A-Za-z0-9._~:-]+)\/?$/);
+    if (!match) return null;
+    return { actor: decodeURIComponent(match[1]), rkey: match[2] };
+  } catch {
+    return null;
+  }
+}
+
+// Removes one URL from the text (used when the URL became a quote embed), tidying the spaces around it.
+export function removeUrlFromText(text: string, url: string): string {
+  const index = text.indexOf(url);
+  if (index < 0) return text;
+  const before = text.slice(0, index).replace(/[ \t\u3000]+$/u, "");
+  const after = text.slice(index + url.length).replace(/^[ \t\u3000]+/u, "");
+  const joiner = before && after && !/\n$/u.test(before) && !/^\n/u.test(after) ? " " : "";
+  return trimPostContent(`${before}${joiner}${after}`);
+}

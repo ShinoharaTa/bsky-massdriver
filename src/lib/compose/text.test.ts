@@ -5,6 +5,8 @@ import {
   findFirstUrl,
   insertAtSelection,
   insertHashtagAt,
+  parseBskyPostUrl,
+  removeUrlFromText,
   trimPostContent,
 } from "./text";
 
@@ -81,5 +83,29 @@ describe("insertHashtagAt", () => {
   });
   it("inserts in the middle without doubling spaces", () => {
     expect(insertHashtagAt("a b", "x", 2, 2)).toEqual({ text: "a #x b", cursor: 5 });
+  });
+});
+
+describe("parseBskyPostUrl", () => {
+  it("reads handle and rkey", () => {
+    expect(parseBskyPostUrl("https://bsky.app/profile/alice.bsky.social/post/3kxyz")).toEqual({
+      actor: "alice.bsky.social",
+      rkey: "3kxyz",
+    });
+  });
+  it("accepts a DID", () => {
+    expect(parseBskyPostUrl("https://bsky.app/profile/did:plc:abc/post/3k")?.actor).toBe("did:plc:abc");
+  });
+  it("ignores other URLs", () => {
+    expect(parseBskyPostUrl("https://bsky.app/profile/alice.bsky.social")).toBeNull();
+    expect(parseBskyPostUrl("https://example.com/profile/a/post/b")).toBeNull();
+  });
+});
+
+describe("removeUrlFromText", () => {
+  it("removes the URL and keeps the rest", () => {
+    expect(removeUrlFromText("これ見て https://bsky.app/x 面白い", "https://bsky.app/x")).toBe("これ見て 面白い");
+    expect(removeUrlFromText("感想\nhttps://bsky.app/x", "https://bsky.app/x")).toBe("感想");
+    expect(removeUrlFromText("https://bsky.app/x", "https://bsky.app/x")).toBe("");
   });
 });

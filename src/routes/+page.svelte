@@ -14,8 +14,10 @@
   import {
     getStoredAccounts,
     hasSession,
+    fetchQuotePreview,
     isBlueskyAccount,
     type MultiPostResult,
+    type QuotePreview as QuotePreviewData,
     type PostImageInput,
     type PostLinkCardInput,
     type StoredAccount,
@@ -27,8 +29,11 @@
     findFirstUrl,
     insertAtSelection,
     insertHashtagAt,
+    parseBskyPostUrl,
+    removeUrlFromText,
     trimPostContent,
   } from "../lib/compose/text";
+  import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
   import { MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
   import { isLoading, urlQuery, setMessage } from "../stores/MassDriver";
@@ -38,20 +43,26 @@
   import AttachmentGrid from "../components/AttachmentGrid.svelte";
   import CharRing from "../components/CharRing.svelte";
   import LinkCardPreview from "../components/LinkCardPreview.svelte";
+  import QuotePreview from "../components/QuotePreview.svelte";
+  import ThreadPreview from "../components/ThreadPreview.svelte";
   import TemplateSheet from "../components/TemplateSheet.svelte";
   import PostResultPanel from "../components/PostResultPanel.svelte";
   import FeatureGuide from "../components/FeatureGuide.svelte";
   import { t } from "../lib/i18n";
 
   type Template = { key: string; text: string };
+  type Draft = { key: string; text: string; savedAt: number };
 
   const DRAFT_KEY = "draftText";
+  const DRAFTS_KEY = "stashedDrafts";
   const GUIDE_DISMISSED_KEY = "guideDismissed";
   const FREQUENT_TAG_COUNT = 6;
 
   let isLoaded = $state(false);
   let text = $state("");
   let templateMessages: Template[] = $state([]);
+  let drafts: Draft[] = $state([]);
+  let isDragging = $state(false);
   let hashtagHistory: string[] = $state([]);
   let attachments: AttachmentItem[] = $state([]);
   let accounts: StoredAccount[] = $state([]);
@@ -73,6 +84,11 @@
   let cardTimer: ReturnType<typeof setTimeout> | undefined;
   let cardAbort: AbortController | null = null;
 
+  // Quote (a bsky.app post URL in the text)
+  let quotePreview: QuotePreviewData | null = $state(null);
+  let quoteLoading = $state(false);
+  let quoteRequestUrl: string | null = null;
+
   let imageInput: HTMLInputElement | null = $state(null);
   let cameraInput: HTMLInputElement | null = $state(null);
   let textareaElement: HTMLTextAreaElement | null = $state(null);
@@ -81,8 +97,6 @@
   let draftTimer: ReturnType<typeof setTimeout> | undefined;
 
   const postText = $derived(trimPostContent(text));
-  const charCount = $derived(countGraphemes(postText));
-  const overBy = $derived(charCount - BSKY_MAX_GRAPHEMES);
   const hasProcessingAttachments = $derived(attachments.some((item) => item.status === "processing"));
   const hasErroredAttachments = $derived(attachments.some((item) => item.status === "error"));
   const readyAttachments = $derived(attachments.filter((item) => item.status === "ready"));
@@ -94,13 +108,18 @@
   const hasBlueskyTarget = $derived(
     accounts.some((a) => selectedAccountIds.includes(a.id) && isBlueskyAccount(a))
   );
-  // The 300-character limit is Bluesky's; a Nostr-only post is not held to it
-  const isOverLimit = $derived(hasBlueskyTarget && overBy > 0);
+  const quoteTarget = $derived(
+    firstUrl && firstUrl !== dismissedCardUrl && hasBlueskyTarget ? parseBskyPostUrl(firstUrl) : null
+  );
+  // What Bluesky gets: the quoted URL leaves the text, and anything over 300 becomes a thread
+  const blueskyText = $derived(quoteTarget && firstUrl ? removeUrlFromText(postText, firstUrl) : postText);
+  const threadItems = $derived(hasBlueskyTarget ? splitIntoThread(blueskyText) : [postText]);
+  const isThread = $derived(threadItems.length > 1);
+  const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
   const canPost = $derived(
     !isSubmitting &&
       selectedAccountIds.length > 0 &&
       (postText.length > 0 || readyAttachments.length > 0) &&
-      !isOverLimit &&
       !hasProcessingAttachments &&
       !hasErroredAttachments
   );
@@ -127,6 +146,41 @@
   function loadTemplateMessages() {
     const storedTexts = localStorage.getItem("texts");
     if (storedTexts) templateMessages = JSON.parse(storedTexts);
+    drafts = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "[]") as Draft[];
+  }
+
+  function saveDrafts(next: Draft[]) {
+    drafts = next;
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(next));
+  }
+
+  function newKey() {
+    return uuidv4().replace(/-/g, "").substring(0, 16);
+  }
+
+  // Sets the current text aside so the composer is free for something else
+  function stashCurrent() {
+    if (!postText) return;
+    saveDrafts([{ key: newKey(), text: postText, savedAt: Date.now() }, ...drafts]);
+    text = "";
+    dismissedCardUrl = null;
+    clearDraft();
+    setMessage($t("sheet.stashed"), "success");
+  }
+
+  // Brings a draft back; the current text, if any, takes its place in the list
+  function restoreDraft(key: string) {
+    const target = drafts.find((item) => item.key === key);
+    if (!target) return;
+    const rest = drafts.filter((item) => item.key !== key);
+    saveDrafts(postText ? [{ key: newKey(), text: postText, savedAt: Date.now() }, ...rest] : rest);
+    sheetOpen = false;
+    dismissedCardUrl = null;
+    void applyTextWithCursor(target.text, target.text.length);
+  }
+
+  function deleteDraft(key: string) {
+    saveDrafts(drafts.filter((item) => item.key !== key));
   }
 
   function saveTemplates(next: Template[]) {
@@ -256,7 +310,7 @@
   $effect(() => {
     const url = firstUrl;
     if (!isLoaded) return;
-    if (!url || url === dismissedCardUrl) {
+    if (!url || url === dismissedCardUrl || parseBskyPostUrl(url)) {
       resetLinkCard();
       return;
     }
@@ -290,13 +344,38 @@
     }
   }
 
+  $effect(() => {
+    const target = quoteTarget;
+    const url = firstUrl;
+    if (!isLoaded) return;
+    if (!target || !url) {
+      quoteRequestUrl = null;
+      quotePreview = null;
+      quoteLoading = false;
+      return;
+    }
+    if (url === quoteRequestUrl) return;
+    const viaAccount = accounts.find((a) => selectedAccountIds.includes(a.id) && isBlueskyAccount(a));
+    if (!viaAccount) return;
+    quoteRequestUrl = url;
+    quotePreview = null;
+    quoteLoading = true;
+    fetchQuotePreview(viaAccount.id, target)
+      .then((preview) => {
+        if (quoteRequestUrl === url) quotePreview = preview;
+      })
+      .finally(() => {
+        if (quoteRequestUrl === url) quoteLoading = false;
+      });
+  });
+
   function removeLinkCard() {
     dismissedCardUrl = firstUrl;
     resetLinkCard();
   }
 
   async function buildLinkCardInput(): Promise<PostLinkCardInput | null> {
-    if (!linkCard || readyAttachments.length > 0 || !hasBlueskyTarget) return null;
+    if (!linkCard || quoteTarget || readyAttachments.length > 0 || !hasBlueskyTarget) return null;
     let thumb: File | null = null;
     if (linkCard.image) {
       const raw = await fetchCardImage(linkCard.image);
@@ -319,10 +398,6 @@
       setMessage($t("compose.selectAccount"), "warning");
       return;
     }
-    if (isOverLimit) {
-      setMessage($t("compose.overLimitWarn", { count: overBy }), "warning");
-      return;
-    }
     if (hasProcessingAttachments) {
       setMessage($t("compose.imageProcessing"), "warning");
       return;
@@ -342,7 +417,16 @@
           : []
       );
       const card = await buildLinkCardInput();
-      const results = await publishToAccounts(postText, targetIds, images, card);
+      const results = await publishToAccounts(
+        {
+          items: threadItems,
+          fullText: joinForSinglePost(postText),
+          images,
+          linkCard: card,
+          quote: quoteTarget,
+        },
+        targetIds
+      );
       // On a retry, keep the earlier successes on screen and replace only the retried rows
       lastPostResults = mergeResults(lastPostResults, results, targetIds);
       saveHashtagHistory(hashtags);
@@ -354,6 +438,9 @@
         dismissedCardUrl = null;
         clearDraft();
         clearAttachments();
+        // Ready for the next one right away
+        await tick();
+        textareaElement?.focus();
       } else if (successCount > 0) {
         const failedHandles = results
           .filter((item) => !item.success)
@@ -390,7 +477,49 @@
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       void submitForm();
+      return;
     }
+    // Alt + 1..9 toggles the n-th account without leaving the keyboard
+    if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code)) {
+      const account = accounts[Number(event.code.slice(5)) - 1];
+      if (account) {
+        event.preventDefault();
+        toggleAccount(account.id);
+      }
+    }
+  }
+
+  function imageFilesFrom(list: DataTransferItemList | FileList | null | undefined): File[] {
+    if (!list) return [];
+    const files: File[] = [];
+    for (const entry of Array.from(list as ArrayLike<DataTransferItem | File>)) {
+      const file = entry instanceof File ? entry : entry.kind === "file" ? entry.getAsFile() : null;
+      if (file && file.type.startsWith("image/")) files.push(file);
+    }
+    return files;
+  }
+
+  // A screenshot or copied image pasted into the text goes straight to the attachments
+  function onComposerPaste(event: ClipboardEvent) {
+    const files = imageFilesFrom(event.clipboardData?.items);
+    if (!files.length) return;
+    const hasText = (event.clipboardData?.getData("text/plain") ?? "").length > 0;
+    if (!hasText) event.preventDefault();
+    void addFiles(files);
+  }
+
+  function onComposerDragOver(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    isDragging = true;
+  }
+
+  function onComposerDrop(event: DragEvent) {
+    isDragging = false;
+    const files = imageFilesFrom(event.dataTransfer?.files);
+    if (!files.length) return;
+    event.preventDefault();
+    void addFiles(files);
   }
 
   // ---------------------------------------------------------------------------
@@ -442,7 +571,7 @@
 
   function saveCurrentAsTemplate() {
     if (!postText) return;
-    saveTemplates([...templateMessages, { key: uuidv4().replace(/-/g, "").substring(0, 16), text: postText }]);
+    saveTemplates([...templateMessages, { key: newKey(), text: postText }]);
     setMessage($t("sheet.saved"), "success");
   }
 
@@ -598,7 +727,14 @@
       />
     {/if}
 
-    <section class="card composer">
+    <section
+      class="card composer"
+      class:dragging={isDragging}
+      ondragover={onComposerDragOver}
+      ondragleave={() => (isDragging = false)}
+      ondrop={onComposerDrop}
+      aria-label={$t("compose.placeholder")}
+    >
       <input
         bind:this={imageInput}
         type="file"
@@ -630,10 +766,19 @@
         onkeyup={syncCursorFromTextarea}
         onselect={syncCursorFromTextarea}
         onkeydown={onComposerKeydown}
+        onpaste={onComposerPaste}
       ></textarea>
+
+      {#if isThread}
+        <ThreadPreview items={threadItems} />
+      {/if}
 
       {#if attachments.length > 0}
         <AttachmentGrid {attachments} onRemove={removeAttachment} onAltChange={updateAttachmentAlt} />
+      {/if}
+      {#if quoteTarget}
+        <QuotePreview quote={quotePreview} loading={quoteLoading} onRemove={removeLinkCard} />
+      {:else if attachments.length > 0}
         {#if firstUrl && hasBlueskyTarget}
           <p class="composer-note">{$t("linkCard.imagesFirst")}</p>
         {/if}
@@ -712,7 +857,12 @@
           {/if}
         </div>
       </div>
-      <CharRing count={charCount} max={BSKY_MAX_GRAPHEMES} />
+      {#if isThread}
+        <span class="thread-badge">{$t("thread.badge", { count: threadItems.length })}</span>
+      {/if}
+      {#if hasBlueskyTarget}
+        <CharRing count={lastItemCount} max={BSKY_MAX_GRAPHEMES} />
+      {/if}
       <button
         type="button"
         class="post"
@@ -731,6 +881,10 @@
     templates={templateMessages}
     hashtags={hashtagHistory}
     canSave={postText.length > 0}
+    {drafts}
+    onStash={stashCurrent}
+    onRestore={restoreDraft}
+    onDeleteDraft={deleteDraft}
     onUse={useFromSheet}
     onSaveCurrent={saveCurrentAsTemplate}
     onDeleteTemplate={deleteTemplateItem}
@@ -774,6 +928,20 @@
   }
   .composer:focus-within {
     border-color: var(--primary-border);
+  }
+  .composer.dragging {
+    border-style: dashed;
+    border-color: var(--primary);
+    background: var(--primary-soft);
+  }
+  .thread-badge {
+    font-size: var(--font-2xs);
+    font-weight: 700;
+    color: var(--primary);
+    background: var(--primary-soft);
+    border-radius: var(--radius-full);
+    padding: 4px 8px;
+    white-space: nowrap;
   }
   .composer-note {
     margin: 0;

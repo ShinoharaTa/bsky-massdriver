@@ -3,12 +3,17 @@
   import Icon from "./Icon.svelte";
 
   type Template = { key: string; text: string };
+  type Draft = { key: string; text: string; savedAt: number };
 
   let {
     open,
     templates,
     hashtags,
     canSave,
+    drafts,
+    onStash,
+    onRestore,
+    onDeleteDraft,
     onUse,
     onSaveCurrent,
     onDeleteTemplate,
@@ -19,6 +24,10 @@
     templates: Template[];
     hashtags: string[];
     canSave: boolean;
+    drafts: Draft[];
+    onStash: () => void;
+    onRestore: (key: string) => void;
+    onDeleteDraft: (key: string) => void;
     onUse: (text: string) => void;
     onSaveCurrent: () => void;
     onDeleteTemplate: (key: string) => void;
@@ -27,7 +36,7 @@
   } = $props();
 
   let dialog: HTMLDialogElement | null = $state(null);
-  let tab: "templates" | "tags" = $state("templates");
+  let tab: "templates" | "tags" | "drafts" = $state("templates");
 
   $effect(() => {
     if (!dialog) return;
@@ -69,6 +78,15 @@
         >
           {$t("sheet.tags")} <span class="count">{hashtags.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "drafts"}
+          class:active={tab === "drafts"}
+          onclick={() => (tab = "drafts")}
+        >
+          {$t("sheet.drafts")} <span class="count">{drafts.length}</span>
+        </button>
       </div>
       <button type="button" class="close" onclick={onClose} aria-label={$t("common.close")}>
         <Icon name="x" size={20} />
@@ -101,6 +119,33 @@
           {/each}
         </ul>
         <p class="hint">{$t("sheet.useHint")}</p>
+      {/if}
+    {:else if tab === "drafts"}
+      <button type="button" class="save" onclick={onStash} disabled={!canSave}>
+        <Icon name="plus" size={16} />
+        {$t("sheet.stashCurrent")}
+      </button>
+      {#if drafts.length === 0}
+        <p class="empty">{$t("sheet.emptyDrafts")}</p>
+      {:else}
+        <ul class="items">
+          {#each drafts as item (item.key)}
+            <li>
+              <span class="item-text">{item.text}</span>
+              <button type="button" class="use" onclick={() => onRestore(item.key)}>{$t("sheet.restore")}</button>
+              <button
+                type="button"
+                class="delete"
+                onclick={() => onDeleteDraft(item.key)}
+                aria-label={$t("sheet.deleteDraft")}
+                title={$t("sheet.deleteDraft")}
+              >
+                <Icon name="trash" size={16} />
+              </button>
+            </li>
+          {/each}
+        </ul>
+        <p class="hint">{$t("sheet.restoreHint")}</p>
       {/if}
     {:else if hashtags.length === 0}
       <p class="empty">{$t("sheet.emptyTags")}</p>
@@ -168,7 +213,7 @@
   }
   .tabs button {
     height: 38px;
-    padding: 0 16px;
+    padding: 0 12px;
     border-radius: var(--radius-full);
     border: none;
     background: transparent;
