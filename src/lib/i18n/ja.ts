@@ -51,7 +51,7 @@ export const ja = {
   "compose.copied": "クリップボードにコピーしました。",
   "compose.waitImageProcessing": "画像の処理が完了するまでお待ちください。",
   "compose.imageLimit": "画像は最大 {max} 枚まで添付できます。",
-  "compose.imagesSplit": "Bluesky と Mastodon には 4 枚ずつスレッドに分けて投稿します（Nostr は 1 件にまとめます）。",
+  "compose.imagesSplit": "Bluesky は 10 枚まで 1 件に入ります（5 枚以上はギャラリー表示）。Mastodon は 4 枚ずつスレッドで続け、Nostr は 1 件にまとめます。",
   "compose.target": "投稿先",
   "compose.placeholder": "いまどうしてる？",
   "compose.removeImage": "画像を削除",

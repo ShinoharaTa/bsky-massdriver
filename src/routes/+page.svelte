@@ -12,6 +12,7 @@
     type PendingShare,
   } from "../lib/share/pendingShare";
   import {
+    BSKY_IMAGES_PER_POST,
     getStoredAccounts,
     hasSession,
     fetchQuotePreview,
@@ -35,7 +36,7 @@
   } from "../lib/compose/text";
   import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
-  import { IMAGES_PER_POST, MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
+  import { MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
   import { isLoading, urlQuery, setMessage } from "../stores/MassDriver";
   import { loadAvatars } from "../stores/avatars";
   import Icon from "../components/Icon.svelte";
@@ -114,9 +115,9 @@
   // What Bluesky gets: the quoted URL leaves the text, and anything over 300 becomes a thread
   const blueskyText = $derived(quoteTarget && firstUrl ? removeUrlFromText(postText, firstUrl) : postText);
   const threadItems = $derived(hasBlueskyTarget ? splitIntoThread(blueskyText) : [postText]);
-  // Images past 4 continue in extra thread items on Bluesky
+  // Images past the per-post limit continue in extra thread items on Bluesky
   const blueskyPostCount = $derived(
-    Math.max(threadItems.length, Math.ceil(readyAttachments.length / IMAGES_PER_POST))
+    Math.max(threadItems.length, Math.ceil(readyAttachments.length / BSKY_IMAGES_PER_POST))
   );
   const isThread = $derived(hasBlueskyTarget && blueskyPostCount > 1);
   const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
@@ -809,7 +810,7 @@
 
       {#if attachments.length > 0}
         <AttachmentGrid {attachments} onRemove={removeAttachment} onAltChange={updateAttachmentAlt} />
-        {#if attachments.length > IMAGES_PER_POST}
+        {#if attachments.length > 4}
           <p class="composer-note">{$t("compose.imagesSplit")}</p>
         {/if}
       {/if}

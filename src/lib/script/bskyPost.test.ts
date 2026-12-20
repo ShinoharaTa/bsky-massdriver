@@ -91,13 +91,34 @@ describe("postToBluesky", () => {
     expect(result.postUrl).toBe("https://bsky.app/profile/me.test/post/r1");
   });
 
-  it("posts 4 images per post and continues the rest in the thread", async () => {
+  it("keeps up to 4 images in the images embed", async () => {
     const image = { file: new File(["x"], "a.jpg", { type: "image/jpeg" }), width: 10, height: 10, alt: "" };
-    const result = await postToBluesky(account, "photos", Array(6).fill(image));
+    await postToBluesky(account, "photos", Array(4).fill(image));
+    expect(calls.posts).toHaveLength(1);
+    expect((calls.posts[0].embed as { $type: string }).$type).toBe("app.bsky.embed.images");
+  });
+
+  it("puts 5 to 10 images in one gallery post", async () => {
+    const image = { file: new File(["x"], "a.jpg", { type: "image/jpeg" }), width: 10, height: 10, alt: "a" };
+    const result = await postToBluesky(account, "photos", Array(7).fill(image));
     expect(result.success).toBe(true);
+    expect(calls.posts).toHaveLength(1);
+    const embed = calls.posts[0].embed as { $type: string; items: Record<string, unknown>[] };
+    expect(embed.$type).toBe("app.bsky.embed.gallery");
+    expect(embed.items).toHaveLength(7);
+    expect(embed.items[0]).toMatchObject({
+      $type: "app.bsky.embed.gallery#image",
+      alt: "a",
+      aspectRatio: { width: 10, height: 10 },
+    });
+  });
+
+  it("continues past 10 images in the thread", async () => {
+    const image = { file: new File(["x"], "a.jpg", { type: "image/jpeg" }), width: 10, height: 10, alt: "" };
+    await postToBluesky(account, "photos", Array(12).fill(image));
     expect(calls.posts.map((p) => p.text)).toEqual(["photos", ""]);
-    const counts = calls.posts.map((p) => (p.embed as { images: unknown[] }).images.length);
-    expect(counts).toEqual([4, 2]);
+    expect((calls.posts[0].embed as { items: unknown[] }).items).toHaveLength(10);
+    expect((calls.posts[1].embed as { $type: string; images: unknown[] }).images).toHaveLength(2);
     expect(calls.posts[1].reply).toBeDefined();
   });
 });

@@ -1,7 +1,7 @@
 import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
 
-import { AtpAgent, RichText } from "@atproto/api";
+import { AtpAgent, RichText, lexicons } from "@atproto/api";
 import type { AtpPersistSessionHandler, AtpSessionData, BlobRef } from "@atproto/api";
 import { bskyPostUrl } from "../compose/text";
 import { setMessage } from "../../stores/MassDriver";
@@ -675,7 +675,34 @@ async function resolvePostRef(agent: AtpAgent, target: QuoteTarget): Promise<Str
   return { uri: found.uri, cid: found.cid };
 }
 
-const BSKY_IMAGES_PER_POST = 4;
+// app.bsky.embed.images takes up to 4 images. The newer app.bsky.embed.gallery takes more
+// (the schema allows 20; clients are asked to keep to 10 for now). Posts with up to 4 images keep
+// using the images embed, which every client shows; 5 to 10 go into one gallery post.
+const BSKY_IMAGES_EMBED_MAX = 4;
+export const BSKY_GALLERY_SOFT_LIMIT = 10;
+
+function hasGalleryLexicon(): boolean {
+  try {
+    return Boolean(lexicons.getDef("app.bsky.embed.gallery"));
+  } catch {
+    return false;
+  }
+}
+
+/** How many images one Bluesky post can carry with the library in use */
+export const BSKY_IMAGES_PER_POST = hasGalleryLexicon() ? BSKY_GALLERY_SOFT_LIMIT : BSKY_IMAGES_EMBED_MAX;
+
+type UploadedImage = Awaited<ReturnType<typeof uploadImages>>[number];
+
+function mediaEmbed(images: UploadedImage[]): PostEmbed {
+  if (images.length <= BSKY_IMAGES_EMBED_MAX) {
+    return { $type: "app.bsky.embed.images", images } as PostEmbed;
+  }
+  return {
+    $type: "app.bsky.embed.gallery",
+    items: images.map((image) => ({ $type: "app.bsky.embed.gallery#image", ...image })),
+  } as PostEmbed;
+}
 
 async function uploadImages(agent: AtpAgent, imageFiles: PostImageInput[]) {
   return Promise.all(
@@ -735,7 +762,7 @@ export async function postToBluesky(
     const { agent, resume } = createAgentForSession(account);
     await resume();
 
-    // Up to 4 images per post: more images continue in the following thread items
+    // Up to BSKY_IMAGES_PER_POST images per post: more images continue in the following thread items
     const uploaded = imageFiles.length > 0 ? await uploadImages(agent, imageFiles) : [];
     const imageGroups = chunkItems(uploaded, BSKY_IMAGES_PER_POST);
     while (items.length < imageGroups.length) items.push("");
@@ -753,12 +780,12 @@ export async function postToBluesky(
         embed = {
           $type: "app.bsky.embed.recordWithMedia",
           record: { $type: "app.bsky.embed.record", record: quoteRef },
-          media: { $type: "app.bsky.embed.images", images },
+          media: mediaEmbed(images),
         } as PostEmbed;
       } else if (index === 0 && quoteRef) {
         embed = { $type: "app.bsky.embed.record", record: quoteRef } as PostEmbed;
       } else if (images.length > 0) {
-        embed = { $type: "app.bsky.embed.images", images } as PostEmbed;
+        embed = mediaEmbed(images);
       } else if (index === cardIndex && card) {
         embed = (await buildExternalEmbed(agent, card)) as PostEmbed;
       }

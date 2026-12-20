@@ -53,7 +53,7 @@ export const en: Record<keyof typeof ja, string> = {
   "compose.copied": "Copied to clipboard.",
   "compose.waitImageProcessing": "Please wait until image processing finishes.",
   "compose.imageLimit": "You can attach up to {max} images.",
-  "compose.imagesSplit": "Bluesky and Mastodon get 4 images per post, continued as a thread (Nostr gets them all in one note).",
+  "compose.imagesSplit": "Bluesky takes up to 10 images in one post (5 or more show as a gallery). Mastodon gets 4 per post, continued as a thread, and Nostr gets them all in one note.",
   "compose.target": "Post to",
   "compose.placeholder": "What's up?",
   "compose.removeImage": "Remove image",
