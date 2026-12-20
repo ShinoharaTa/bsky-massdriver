@@ -12,19 +12,41 @@ const LOSSY_QUALITIES = [0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36];
 export type ImagePreprocessConfig = {
   maxBytes: number;
   maxDimension: number;
+  /** Upper bound on width × height, for servers that limit the pixel count rather than the long side */
+  maxPixels?: number;
   forceWebP?: boolean;
+  /**
+   * Keep the original file when it already fits. Off by default: re-encoding on the device drops
+   * EXIF data such as the GPS location of a phone photo before it leaves the device.
+   */
+  keepOriginalWhenFits?: boolean;
 };
 
+// Bluesky allows up to 2 MB per image (was 1 MB) and shows images up to 2000 px on the long side
 export const BLUESKY_IMAGE_CONFIG: ImagePreprocessConfig = {
   maxBytes: BSKY_IMAGE_MAX_BYTES,
   maxDimension: BSKY_IMAGE_MAX_DIMENSION,
 };
 
-export const NOSTR_IMAGE_CONFIG: ImagePreprocessConfig = {
-  maxBytes: 1_000_000,
-  maxDimension: 2000,
-  forceWebP: true,
-};
+export const NOSTR_DEFAULT_MAX_BYTES = 4_000_000;
+
+// Nostr media servers keep what they get, so send a sharper image in a compact format (WebP).
+// The size cap follows the media server's own limit when it publishes one (NIP-96 plans).
+export function nostrImageConfig(serverMaxBytes?: number | null): ImagePreprocessConfig {
+  const maxBytes = Math.min(serverMaxBytes && serverMaxBytes > 0 ? serverMaxBytes : NOSTR_DEFAULT_MAX_BYTES, NOSTR_DEFAULT_MAX_BYTES);
+  return { maxBytes, maxDimension: 2560, forceWebP: true };
+}
+
+export const NOSTR_IMAGE_CONFIG: ImagePreprocessConfig = nostrImageConfig();
+
+// Mastodon-API servers publish their limits (bytes and total pixels); stay within both
+export function mastodonImageConfig(limits: { imageSizeLimit: number; imageMatrixLimit: number }): ImagePreprocessConfig {
+  return {
+    maxBytes: Math.min(limits.imageSizeLimit, 8_000_000),
+    maxDimension: 3840,
+    maxPixels: limits.imageMatrixLimit,
+  };
+}
 
 export type ProcessedImageResult =
   | {
@@ -66,15 +88,18 @@ export async function preprocessImage(
     };
   }
 
-  const { maxBytes, maxDimension, forceWebP } = config;
+  const { maxBytes, maxDimension, forceWebP, maxPixels, keepOriginalWhenFits } = config;
   const loaded = await loadImage(file);
-  const { width, height } = fitWithinBounds(loaded.width, loaded.height, maxDimension);
+  const { width, height } = fitWithinPixels(
+    fitWithinBounds(loaded.width, loaded.height, maxDimension),
+    maxPixels
+  );
   const resized = width !== loaded.width || height !== loaded.height;
   const outputType = forceWebP ? "image/webp" : file.type;
   const needsConversion = !!forceWebP && file.type !== "image/webp";
 
   try {
-    if (!resized && !needsConversion && file.size <= maxBytes) {
+    if (keepOriginalWhenFits && !resized && !needsConversion && file.size <= maxBytes) {
       return {
         ok: true,
         file,
@@ -185,6 +210,15 @@ export async function preprocessImage(
   } finally {
     loaded.cleanup();
   }
+}
+
+export function fitWithinPixels(size: { width: number; height: number }, maxPixels?: number) {
+  if (!maxPixels || size.width * size.height <= maxPixels) return size;
+  const scale = Math.sqrt(maxPixels / (size.width * size.height));
+  return {
+    width: Math.max(1, Math.floor(size.width * scale)),
+    height: Math.max(1, Math.floor(size.height * scale)),
+  };
 }
 
 export function fitWithinBounds(width: number, height: number, maxDimension: number) {

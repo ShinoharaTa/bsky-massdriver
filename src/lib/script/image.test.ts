@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { fitWithinBounds, renameFileExtension, formatKB, mimeLabel } from "./image";
+import {
+  fitWithinBounds,
+  fitWithinPixels,
+  formatKB,
+  mastodonImageConfig,
+  mimeLabel,
+  nostrImageConfig,
+  renameFileExtension,
+} from "./image";
 import { locale, translate } from "../i18n";
 
 describe("fitWithinBounds", () => {
@@ -84,5 +92,31 @@ describe("mimeLabel", () => {
   it("returns fallback for unknown types", () => {
     locale.set("ja");
     expect(mimeLabel("image/gif")).toBe(translate("image.generic"));
+  });
+});
+
+
+describe("fitWithinPixels", () => {
+  it("scales down to the pixel budget and keeps the ratio", () => {
+    const out = fitWithinPixels({ width: 4000, height: 3000 }, 8_294_400);
+    expect(out.width * out.height).toBeLessThanOrEqual(8_294_400);
+    expect(Math.abs(out.width / out.height - 4 / 3)).toBeLessThan(0.01);
+  });
+  it("leaves small images alone", () => {
+    expect(fitWithinPixels({ width: 100, height: 100 }, 8_294_400)).toEqual({ width: 100, height: 100 });
+  });
+});
+
+describe("platform image configs", () => {
+  it("caps Nostr at the server's limit", () => {
+    expect(nostrImageConfig(1_000_000).maxBytes).toBe(1_000_000);
+    expect(nostrImageConfig(null).maxBytes).toBe(4_000_000);
+    expect(nostrImageConfig(50_000_000).maxBytes).toBe(4_000_000);
+    expect(nostrImageConfig().forceWebP).toBe(true);
+  });
+  it("follows the Mastodon server's limits", () => {
+    const config = mastodonImageConfig({ imageSizeLimit: 10_000_000, imageMatrixLimit: 8_294_400 });
+    expect(config.maxBytes).toBe(8_000_000);
+    expect(config.maxPixels).toBe(8_294_400);
   });
 });

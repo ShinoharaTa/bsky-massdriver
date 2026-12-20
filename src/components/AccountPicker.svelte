@@ -3,6 +3,7 @@
   import { avatars } from "../stores/avatars";
   import { t } from "../lib/i18n";
   import Icon from "./Icon.svelte";
+  import { accountInitial } from "../lib/script/accounts";
 
   let {
     accounts,
@@ -16,9 +17,6 @@
     status?: string;
   } = $props();
 
-  function initial(account: StoredAccount) {
-    return account.platform === "nostr" ? "N" : (account.handle.slice(0, 1) || "?").toUpperCase();
-  }
 </script>
 
 <section class="picker" aria-label={$t("compose.target")}>
@@ -40,7 +38,7 @@
         {#if $avatars[account.id]}
           <img src={$avatars[account.id]} alt="" />
         {:else}
-          <span class="fallback" class:nostr={account.platform === "nostr"}>{initial(account)}</span>
+          <span class="fallback" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>{accountInitial(account)}</span>
         {/if}
         {#if selected}
           <span class="check" aria-hidden="true"><Icon name="check" size={9} /></span>

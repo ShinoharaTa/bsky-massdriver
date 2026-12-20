@@ -6,7 +6,7 @@ import { hexToBytes } from "nostr-tools/utils";
 import type { NostrStoredAccount } from "./accounts";
 import { readAccounts, writeAccounts, isNostrAccount } from "./accounts";
 import type { MultiPostResult, PostImageInput } from "./bsky";
-import { uploadToNip96 } from "./nip96";
+import { buildImetaTag, uploadToNip96 } from "./nip96";
 import { translate } from "../i18n";
 
 export const DEFAULT_RELAYS = [
@@ -176,19 +176,16 @@ export async function postToNostr(
     const tags: string[][] = [];
 
     if (imageFiles.length > 0) {
-      const uploadedUrls = await Promise.all(
-        imageFiles.map((img) => uploadToNip96(img.file, secretKey, getNostrMediaServer()))
+      const uploads = await Promise.all(
+        imageFiles.map((img) => uploadToNip96(img.file, secretKey, getNostrMediaServer(), { alt: img.alt }))
       );
 
-      for (let i = 0; i < uploadedUrls.length; i++) {
-        const url = uploadedUrls[i];
+      for (let i = 0; i < uploads.length; i++) {
         const img = imageFiles[i];
-        content += `\n${url}`;
-        const imetaParts = [`url ${url}`];
-        if (img.file.type) imetaParts.push(`m ${img.file.type}`);
-        if (img.width && img.height) imetaParts.push(`dim ${img.width}x${img.height}`);
-        if (img.alt) imetaParts.push(`alt ${img.alt}`);
-        tags.push(["imeta", ...imetaParts]);
+        content += `\n${uploads[i].url}`;
+        tags.push(
+          buildImetaTag(uploads[i], { type: img.file.type, width: img.width, height: img.height, alt: img.alt })
+        );
       }
     }
 

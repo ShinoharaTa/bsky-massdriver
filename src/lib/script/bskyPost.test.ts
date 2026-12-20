@@ -90,4 +90,14 @@ describe("postToBluesky", () => {
     expect(result.error).toContain("1/3");
     expect(result.postUrl).toBe("https://bsky.app/profile/me.test/post/r1");
   });
+
+  it("posts 4 images per post and continues the rest in the thread", async () => {
+    const image = { file: new File(["x"], "a.jpg", { type: "image/jpeg" }), width: 10, height: 10, alt: "" };
+    const result = await postToBluesky(account, "photos", Array(6).fill(image));
+    expect(result.success).toBe(true);
+    expect(calls.posts.map((p) => p.text)).toEqual(["photos", ""]);
+    const counts = calls.posts.map((p) => (p.embed as { images: unknown[] }).images.length);
+    expect(counts).toEqual([4, 2]);
+    expect(calls.posts[1].reply).toBeDefined();
+  });
 });
