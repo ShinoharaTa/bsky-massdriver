@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { StoredAccount } from "../lib/script/bsky";
   import Icon from "./Icon.svelte";
+  import { t } from "../lib/i18n";
 
   let {
     accounts,
     selectedAccountIds,
     toggleAccount,
-    label = "アカウント",
+    label,
   }: {
     accounts: StoredAccount[];
     selectedAccountIds: string[];
@@ -20,7 +21,7 @@
 </script>
 
 <div class="section-title">
-  <span>{label}</span>
+  <span>{label ?? $t("accountFilter.label")}</span>
   <span class="badge">{selectedAccountIds.length}/{accounts.length}</span>
 </div>
 
@@ -92,14 +93,14 @@
     letter-spacing: 0.3px;
     padding: 1px 4px;
     border-radius: 3px;
-    background: rgba(56, 189, 248, 0.15);
-    color: rgba(56, 189, 248, 0.9);
+    background: var(--bsky-soft);
+    color: var(--bsky-fg);
     line-height: 1.3;
   }
 
   .platform-tag.nostr {
-    background: rgba(139, 92, 246, 0.15);
-    color: rgba(139, 92, 246, 0.9);
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
   }
 
   .chip-handle {

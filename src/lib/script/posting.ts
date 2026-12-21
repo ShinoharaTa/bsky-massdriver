@@ -4,10 +4,16 @@ import {
   isNostrAccount,
   type StoredAccount,
 } from "./accounts";
-import { postToBluesky, type MultiPostResult, type PostImageInput } from "./bsky";
+import {
+  postToBluesky,
+  type MultiPostResult,
+  type PostImageInput,
+  type PostLinkCardInput,
+  type QuoteTarget,
+} from "./bsky";
 import { postToNostr } from "./nostr";
 
-export type { MultiPostResult, PostImageInput };
+export type { MultiPostResult, PostImageInput, PostLinkCardInput, QuoteTarget };
 
 export function extractHashtags(text: string): string[] {
   const tags = new Set<string>();
@@ -20,31 +26,41 @@ export function extractHashtags(text: string): string[] {
   return [...tags];
 }
 
+export type PostContent = {
+  /** Bluesky thread items (one item for a single post) */
+  items: string[];
+  /** The whole text as one post, for platforms without a length limit */
+  fullText: string;
+  images?: PostImageInput[];
+  linkCard?: PostLinkCardInput | null;
+  quote?: QuoteTarget | null;
+};
+
 export async function publishToAccounts(
-  text: string,
-  accountIds: string[],
-  imageFiles: PostImageInput[] = []
+  content: PostContent,
+  accountIds: string[]
 ): Promise<MultiPostResult[]> {
   const allAccounts = readAccounts();
   const targets = allAccounts.filter((a) => accountIds.includes(a.id));
 
-  const results = await Promise.all(
-    targets.map((account) => publishToSingleAccount(account, text, imageFiles))
-  );
-
-  return results;
+  return Promise.all(targets.map((account) => publishToSingleAccount(account, content)));
 }
 
 async function publishToSingleAccount(
   account: StoredAccount,
-  text: string,
-  imageFiles: PostImageInput[]
+  content: PostContent
 ): Promise<MultiPostResult> {
+  const images = content.images ?? [];
   if (isBlueskyAccount(account)) {
-    return postToBluesky(account, text, imageFiles);
+    const [first = "", ...rest] = content.items;
+    return postToBluesky(account, first, images, {
+      continuation: rest,
+      linkCard: content.linkCard ?? null,
+      quote: content.quote ?? null,
+    });
   }
   if (isNostrAccount(account)) {
-    return postToNostr(account, text, imageFiles);
+    return postToNostr(account, content.fullText, images);
   }
   return {
     accountId: (account as StoredAccount).id,

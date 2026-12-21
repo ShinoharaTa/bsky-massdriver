@@ -2,8 +2,10 @@ import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
 
 import { AtpAgent, RichText } from "@atproto/api";
-import type { AtpPersistSessionHandler, AtpSessionData } from "@atproto/api";
+import type { AtpPersistSessionHandler, AtpSessionData, BlobRef } from "@atproto/api";
+import { bskyPostUrl } from "../compose/text";
 import { setMessage } from "../../stores/MassDriver";
+import { translate } from "../i18n";
 import {
   readAccounts,
   writeAccounts,
@@ -43,6 +45,16 @@ export type MultiPostResult = {
   platform: Platform;
   success: boolean;
   error?: string;
+  /** Web URL of the new post, when it is known */
+  postUrl?: string;
+};
+
+/** A link card to attach when the post has no images */
+export type PostLinkCardInput = {
+  uri: string;
+  title: string;
+  description: string;
+  thumb?: File | null;
 };
 
 export type PostImageInput = {
@@ -402,7 +414,7 @@ export async function hasSession(): Promise<boolean> {
   const accounts = getStoredAccounts();
   if (!accounts.length) {
     setCurrentAccount(null);
-    setMessage("アカウントを追加してはじめましょう。", "info");
+    setMessage(translate("bsky.addAccountToStart"), "info");
     goto("/login");
     return false;
   }
@@ -411,7 +423,7 @@ export async function hasSession(): Promise<boolean> {
   const active = accounts.find((account) => account.id === activeId) ?? accounts[0];
   if (!active) {
     setCurrentAccount(null);
-    setMessage("アカウントを追加してはじめましょう。", "info");
+    setMessage(translate("bsky.addAccountToStart"), "info");
     goto("/login");
     return false;
   }
@@ -432,7 +444,7 @@ export async function hasSession(): Promise<boolean> {
     const remain = getStoredAccounts();
     if (!remain.length) {
       setCurrentAccount(null);
-      setMessage("セッションが期限切れになりました。アプリパスワードで再ログインしてください。", "warning");
+      setMessage(translate("bsky.sessionExpired"), "warning");
       goto("/login");
       return false;
     }
@@ -633,60 +645,195 @@ export async function deleteManagedPost(accountId: string, postUri: string): Pro
   await agent.deletePost(postUri);
 }
 
+export type QuoteTarget = { actor: string; rkey: string };
+
+export type BlueskyPostOptions = {
+  /** Thread items after the first one, each posted as a reply to the previous */
+  continuation?: string[];
+  linkCard?: PostLinkCardInput | null;
+  quote?: QuoteTarget | null;
+};
+
+type StrongRef = { uri: string; cid: string };
+type PostEmbed = NonNullable<Parameters<AtpAgent["post"]>[0]["embed"]>;
+
+async function resolvePostRef(agent: AtpAgent, target: QuoteTarget): Promise<StrongRef> {
+  let did = target.actor;
+  if (!did.startsWith("did:")) {
+    const { data } = await agent.resolveHandle({ handle: did });
+    did = data.did;
+  }
+  const uri = `at://${did}/app.bsky.feed.post/${target.rkey}`;
+  const { data } = await agent.getPosts({ uris: [uri] });
+  const found = data.posts[0];
+  if (!found) throw new Error(translate("error.quote.notFound"));
+  return { uri: found.uri, cid: found.cid };
+}
+
+async function uploadImages(agent: AtpAgent, imageFiles: PostImageInput[]) {
+  return Promise.all(
+    imageFiles.slice(0, 4).map(async ({ file, width, height, alt }) => {
+      if (file.size > BSKY_IMAGE_MAX_BYTES) {
+        throw new Error(
+          translate("error.image.tooLargeAfterPreprocess", {
+            name: file.name,
+            size: Math.round(file.size / 1024),
+          })
+        );
+      }
+      const buffer = new Uint8Array(await file.arrayBuffer());
+      const uploaded = await agent.uploadBlob(buffer, {
+        encoding: file.type || "image/jpeg",
+      });
+      return {
+        alt: (alt ?? file.name) || "",
+        aspectRatio: { width, height },
+        image: uploaded.data.blob,
+      };
+    })
+  );
+}
+
+async function createPost(
+  agent: AtpAgent,
+  text: string,
+  embed: PostEmbed | undefined,
+  reply: { root: StrongRef; parent: StrongRef } | undefined
+): Promise<StrongRef> {
+  const rt = new RichText({ text });
+  await rt.detectFacets(agent);
+  const payload: Parameters<typeof agent.post>[0] = {
+    $type: "app.bsky.feed.post",
+    text: rt.text,
+    facets: rt.facets,
+  };
+  if (embed) payload.embed = embed;
+  if (reply) payload.reply = reply;
+  const created = await agent.post(payload);
+  return { uri: created.uri, cid: created.cid };
+}
+
+// Posts one post, or a thread when `continuation` has items.
+// Images and the quote go on the first post; the link card goes on the post that holds its URL.
 export async function postToBluesky(
   account: BlueskyStoredAccount,
   text: string,
-  imageFiles: PostImageInput[] = []
+  imageFiles: PostImageInput[] = [],
+  options: BlueskyPostOptions = {}
 ): Promise<MultiPostResult> {
+  const items = [text, ...(options.continuation ?? [])];
+  let root: StrongRef | null = null;
+  let posted = 0;
   try {
     const { agent, resume } = createAgentForSession(account);
     await resume();
 
-    const rt = new RichText({ text });
-    await rt.detectFacets(agent);
+    const images = imageFiles.length > 0 ? await uploadImages(agent, imageFiles) : [];
+    const quoteRef = options.quote ? await resolvePostRef(agent, options.quote) : null;
+    const card = options.linkCard ?? null;
+    const cardIndex = card && !quoteRef ? Math.max(0, items.findIndex((item) => item.includes(card.uri))) : -1;
+    const firstWithCard = cardIndex === 0 && images.length === 0;
 
-    const postPayload: Parameters<typeof agent.post>[0] = {
-      $type: "app.bsky.feed.post",
-      text: rt.text,
-      facets: rt.facets,
-    };
-    if (imageFiles.length > 0) {
-      const images = await Promise.all(
-        imageFiles.slice(0, 4).map(async ({ file, width, height, alt }) => {
-          if (file.size > BSKY_IMAGE_MAX_BYTES) {
-            throw new Error(
-              `Image too large after preprocessing: ${file.name} (${Math.round(file.size / 1024)}KB)`
-            );
-          }
-          const buffer = new Uint8Array(await file.arrayBuffer());
-          const uploaded = await agent.uploadBlob(buffer, {
-            encoding: file.type || "image/jpeg",
-          });
-          return {
-            alt: (alt ?? file.name) || "",
-            aspectRatio: { width, height },
-            image: uploaded.data.blob,
-          };
-        })
-      );
-      postPayload.embed = {
-        $type: "app.bsky.embed.images",
-        images,
-      };
+    let firstEmbed: PostEmbed | undefined;
+    if (quoteRef && images.length > 0) {
+      firstEmbed = {
+        $type: "app.bsky.embed.recordWithMedia",
+        record: { $type: "app.bsky.embed.record", record: quoteRef },
+        media: { $type: "app.bsky.embed.images", images },
+      } as PostEmbed;
+    } else if (quoteRef) {
+      firstEmbed = { $type: "app.bsky.embed.record", record: quoteRef } as PostEmbed;
+    } else if (images.length > 0) {
+      firstEmbed = { $type: "app.bsky.embed.images", images } as PostEmbed;
+    } else if (firstWithCard && card) {
+      firstEmbed = (await buildExternalEmbed(agent, card)) as PostEmbed;
     }
 
-    await agent.post(postPayload);
+    let parent: StrongRef | null = null;
+    for (const [index, itemText] of items.entries()) {
+      let embed = index === 0 ? firstEmbed : undefined;
+      if (index > 0 && index === cardIndex && card) embed = (await buildExternalEmbed(agent, card)) as PostEmbed;
+      const reply: { root: StrongRef; parent: StrongRef } | undefined =
+        root && parent ? { root, parent } : undefined;
+      const created = await createPost(agent, itemText, embed, reply);
+      if (!root) root = created;
+      parent = created;
+      posted++;
+    }
 
-    return { accountId: account.id, handle: account.handle, platform: "bluesky", success: true };
+    return {
+      accountId: account.id,
+      handle: account.handle,
+      platform: "bluesky",
+      success: true,
+      postUrl: bskyPostUrl(account.handle, (root as StrongRef).uri) ?? undefined,
+    };
   } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    const partial = posted > 0 && posted < items.length;
     return {
       accountId: account.id,
       handle: account.handle,
       platform: "bluesky",
       success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
+      error: partial
+        ? translate("error.thread.partial", { posted, total: items.length, reason: message })
+        : message,
+      postUrl: root ? (bskyPostUrl(account.handle, root.uri) ?? undefined) : undefined,
     };
   }
+}
+
+export type QuotePreview = {
+  authorHandle: string;
+  authorName: string;
+  avatar: string | null;
+  text: string;
+};
+
+// Looks up a post to show it as a quote preview, through one of the user's Bluesky accounts.
+export async function fetchQuotePreview(accountId: string, target: QuoteTarget): Promise<QuotePreview | null> {
+  const account = getAccountById(accountId);
+  if (!account || !isBlueskyAccount(account)) return null;
+  try {
+    const { agent, resume } = createAgentForSession(account);
+    await resume();
+    const ref = await resolvePostRef(agent, target);
+    const { data } = await agent.getPosts({ uris: [ref.uri] });
+    const found = data.posts[0];
+    if (!found) return null;
+    const record = found.record as { text?: string };
+    return {
+      authorHandle: found.author.handle,
+      authorName: found.author.displayName ?? "",
+      avatar: found.author.avatar ?? null,
+      text: record.text ?? "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function buildExternalEmbed(agent: AtpAgent, card: PostLinkCardInput) {
+  let thumb: BlobRef | undefined;
+  if (card.thumb && card.thumb.size <= BSKY_IMAGE_MAX_BYTES) {
+    try {
+      const buffer = new Uint8Array(await card.thumb.arrayBuffer());
+      const uploaded = await agent.uploadBlob(buffer, { encoding: card.thumb.type || "image/jpeg" });
+      thumb = uploaded.data.blob;
+    } catch {
+      // Post the card without a thumbnail rather than failing the whole post
+    }
+  }
+  return {
+    $type: "app.bsky.embed.external",
+    external: {
+      uri: card.uri,
+      title: card.title,
+      description: card.description,
+      ...(thumb ? { thumb } : {}),
+    },
+  };
 }
 
 export async function post(text: string, imageFiles: PostImageInput[] = []) {
@@ -725,5 +872,5 @@ export async function postToAccounts(
   imageFiles: PostImageInput[] = []
 ): Promise<MultiPostResult[]> {
   const { publishToAccounts } = await import("./posting");
-  return publishToAccounts(text, accountIds, imageFiles);
+  return publishToAccounts({ items: [text], fullText: text, images: imageFiles }, accountIds);
 }

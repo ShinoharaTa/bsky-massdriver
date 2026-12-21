@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { message, messageType } from '../stores/MassDriver';
+  import { t } from '../lib/i18n';
   let show = false;
   let currentType = "info";
   let timeoutId: number;
@@ -40,7 +41,7 @@
     role="status"
   >
     <p>{$message}</p>
-    <button class="toast-dismiss" onclick={dismiss} aria-label="閉じる">×</button>
+    <button class="toast-dismiss" onclick={dismiss} aria-label={$t("common.close")}>×</button>
   </div>
 {/if}
 
@@ -58,7 +59,7 @@
     border-radius: var(--radius-sm);
     background: var(--panel);
     border: 1px solid var(--border);
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
+    box-shadow: var(--shadow-lg);
     max-width: min(90vw, 420px);
     animation: toast-in 0.2s ease-out;
     pointer-events: auto;

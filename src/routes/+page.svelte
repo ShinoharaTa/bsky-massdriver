@@ -5,99 +5,225 @@
   import { v4 as uuidv4 } from "uuid";
   import { preprocessImage } from "../lib/script/image";
   import {
+    clearPendingShare,
+    composeShareText,
+    loadPendingShare,
+    savePendingShare,
+    type PendingShare,
+  } from "../lib/share/pendingShare";
+  import {
     getStoredAccounts,
     hasSession,
+    fetchQuotePreview,
+    isBlueskyAccount,
     type MultiPostResult,
+    type QuotePreview as QuotePreviewData,
     type PostImageInput,
+    type PostLinkCardInput,
     type StoredAccount,
   } from "../lib/script/bsky";
   import { publishToAccounts, extractHashtags } from "../lib/script/posting";
+  import {
+    BSKY_MAX_GRAPHEMES,
+    countGraphemes,
+    findFirstUrl,
+    insertAtSelection,
+    insertHashtagAt,
+    parseBskyPostUrl,
+    removeUrlFromText,
+    trimPostContent,
+  } from "../lib/compose/text";
+  import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
+  import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
+  import { MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
   import { isLoading, urlQuery, setMessage } from "../stores/MassDriver";
+  import { loadAvatars } from "../stores/avatars";
   import Icon from "../components/Icon.svelte";
-  import AccountFilterBar from "../components/AccountFilterBar.svelte";
-  import TemplateMessage from "../components/TemplateMessage.svelte";
+  import AccountPicker from "../components/AccountPicker.svelte";
+  import AttachmentGrid from "../components/AttachmentGrid.svelte";
+  import CharRing from "../components/CharRing.svelte";
+  import LinkCardPreview from "../components/LinkCardPreview.svelte";
+  import QuotePreview from "../components/QuotePreview.svelte";
+  import ThreadPreview from "../components/ThreadPreview.svelte";
+  import TemplateSheet from "../components/TemplateSheet.svelte";
   import PostResultPanel from "../components/PostResultPanel.svelte";
+  import FeatureGuide from "../components/FeatureGuide.svelte";
+  import { t } from "../lib/i18n";
 
-  let isLoaded = false;
-  let text = "";
-  let templateMessages: { key: string; text: string }[] = [];
+  type Template = { key: string; text: string };
+  type Draft = { key: string; text: string; savedAt: number };
 
-  let imageInput: HTMLInputElement | null = null;
-  let textareaElement: HTMLTextAreaElement | null = null;
-  type AttachmentStatus = "processing" | "ready" | "error";
-  type AttachmentItem = {
-    id: string;
-    originalFile: File;
-    processedFile: File | null;
-    previewUrl: string;
-    status: AttachmentStatus;
-    errorMessage: string;
-    originalSize: number;
-    processedSize: number | null;
-    width: number | null;
-    height: number | null;
-    outputType: string | null;
-    convertedFrom: string | null;
-    alt: string;
-  };
-  let attachments: AttachmentItem[] = [];
+  const DRAFT_KEY = "draftText";
+  const DRAFTS_KEY = "stashedDrafts";
+  const GUIDE_DISMISSED_KEY = "guideDismissed";
+  const FREQUENT_TAG_COUNT = 6;
 
-  let accounts: StoredAccount[] = [];
-  let selectedAccountIds: string[] = [];
-  let lastPostResults: MultiPostResult[] = [];
-  let isSubmitting = false;
-  let hashtagHistory: string[] = [];
+  let isLoaded = $state(false);
+  let text = $state("");
+  let templateMessages: Template[] = $state([]);
+  let drafts: Draft[] = $state([]);
+  let isDragging = $state(false);
+  let hashtagHistory: string[] = $state([]);
+  let attachments: AttachmentItem[] = $state([]);
+  let accounts: StoredAccount[] = $state([]);
+  let selectedAccountIds: string[] = $state([]);
+  let lastPostResults: MultiPostResult[] = $state([]);
+  let isSubmitting = $state(false);
+  let sheetOpen = $state(false);
+  let menuOpen = $state(false);
+  let draftSaved = $state(false);
+  let guideVisible = $state(
+    typeof localStorage !== "undefined" && localStorage.getItem(GUIDE_DISMISSED_KEY) !== "1"
+  );
+
+  // Link card
+  let linkCard: LinkCard | null = $state(null);
+  let linkCardLoading = $state(false);
+  let dismissedCardUrl: string | null = $state(null);
+  let cardRequestUrl: string | null = null;
+  let cardTimer: ReturnType<typeof setTimeout> | undefined;
+  let cardAbort: AbortController | null = null;
+
+  // Quote (a bsky.app post URL in the text)
+  let quotePreview: QuotePreviewData | null = $state(null);
+  let quoteLoading = $state(false);
+  let quoteRequestUrl: string | null = null;
+
+  let imageInput: HTMLInputElement | null = $state(null);
+  let cameraInput: HTMLInputElement | null = $state(null);
+  let textareaElement: HTMLTextAreaElement | null = $state(null);
   let cursorStart = 0;
   let cursorEnd = 0;
-  const DRAFT_KEY = "draftText";
-  let draftTimer: ReturnType<typeof setTimeout>;
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const postText = $derived(trimPostContent(text));
+  const hasProcessingAttachments = $derived(attachments.some((item) => item.status === "processing"));
+  const hasErroredAttachments = $derived(attachments.some((item) => item.status === "error"));
+  const readyAttachments = $derived(attachments.filter((item) => item.status === "ready"));
+  const firstUrl = $derived(findFirstUrl(text));
+  const usedTags = $derived(new Set(extractHashtags(text)));
+  const frequentTags = $derived(
+    hashtagHistory.filter((tag) => !usedTags.has(tag)).slice(0, FREQUENT_TAG_COUNT)
+  );
+  const hasBlueskyTarget = $derived(
+    accounts.some((a) => selectedAccountIds.includes(a.id) && isBlueskyAccount(a))
+  );
+  const quoteTarget = $derived(
+    firstUrl && firstUrl !== dismissedCardUrl && hasBlueskyTarget ? parseBskyPostUrl(firstUrl) : null
+  );
+  // What Bluesky gets: the quoted URL leaves the text, and anything over 300 becomes a thread
+  const blueskyText = $derived(quoteTarget && firstUrl ? removeUrlFromText(postText, firstUrl) : postText);
+  const threadItems = $derived(hasBlueskyTarget ? splitIntoThread(blueskyText) : [postText]);
+  const isThread = $derived(threadItems.length > 1);
+  const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
+  const canPost = $derived(
+    !isSubmitting &&
+      selectedAccountIds.length > 0 &&
+      (postText.length > 0 || readyAttachments.length > 0) &&
+      !hasProcessingAttachments &&
+      !hasErroredAttachments
+  );
+
+  // ---------------------------------------------------------------------------
+  // Storage
+  // ---------------------------------------------------------------------------
 
   function saveDraft() {
     clearTimeout(draftTimer);
+    draftSaved = false;
     draftTimer = setTimeout(() => {
       localStorage.setItem(DRAFT_KEY, text);
+      draftSaved = text.trim().length > 0;
     }, 500);
   }
 
   function clearDraft() {
     clearTimeout(draftTimer);
     localStorage.removeItem(DRAFT_KEY);
+    draftSaved = false;
   }
 
   function loadTemplateMessages() {
     const storedTexts = localStorage.getItem("texts");
     if (storedTexts) templateMessages = JSON.parse(storedTexts);
+    drafts = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "[]") as Draft[];
+  }
+
+  function saveDrafts(next: Draft[]) {
+    drafts = next;
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(next));
+  }
+
+  function newKey() {
+    return uuidv4().replace(/-/g, "").substring(0, 16);
+  }
+
+  // Sets the current text aside so the composer is free for something else
+  function stashCurrent() {
+    if (!postText) return;
+    saveDrafts([{ key: newKey(), text: postText, savedAt: Date.now() }, ...drafts]);
+    text = "";
+    dismissedCardUrl = null;
+    clearDraft();
+    setMessage($t("sheet.stashed"), "success");
+  }
+
+  // Brings a draft back; the current text, if any, takes its place in the list
+  function restoreDraft(key: string) {
+    const target = drafts.find((item) => item.key === key);
+    if (!target) return;
+    const rest = drafts.filter((item) => item.key !== key);
+    saveDrafts(postText ? [{ key: newKey(), text: postText, savedAt: Date.now() }, ...rest] : rest);
+    sheetOpen = false;
+    dismissedCardUrl = null;
+    void applyTextWithCursor(target.text, target.text.length);
+  }
+
+  function deleteDraft(key: string) {
+    saveDrafts(drafts.filter((item) => item.key !== key));
+  }
+
+  function saveTemplates(next: Template[]) {
+    templateMessages = next;
+    localStorage.setItem("texts", JSON.stringify(next));
   }
 
   function loadHashtagHistory() {
     hashtagHistory = JSON.parse(localStorage.getItem("hashtagHistory") ?? "[]") as string[];
   }
 
+  function saveHashtagHistory(tags: string[]) {
+    if (!tags.length) return;
+    const current = JSON.parse(localStorage.getItem("hashtagHistory") ?? "[]") as string[];
+    const latestFirst = [...new Set([...tags.slice().reverse(), ...current])];
+    localStorage.setItem("hashtagHistory", JSON.stringify(latestFirst));
+    hashtagHistory = latestFirst;
+  }
+
+  function deleteHashtag(tag: string) {
+    hashtagHistory = hashtagHistory.filter((item) => item !== tag);
+    localStorage.setItem("hashtagHistory", JSON.stringify(hashtagHistory));
+  }
+
   function loadAccounts() {
     accounts = getStoredAccounts();
+    loadAvatars(accounts);
     const persisted = JSON.parse(localStorage.getItem("selectedAccounts") ?? "[]") as string[];
     const valid = persisted.filter((id) => accounts.some((item) => item.id === id));
     selectedAccountIds = valid.length > 0 ? valid : accounts[0] ? [accounts[0].id] : [];
     localStorage.setItem("selectedAccounts", JSON.stringify(selectedAccountIds));
   }
 
-  function composeShareText(title: string, sharedText: string, sharedUrl: string): string {
-    const parts: string[] = [];
-
-    if (title) parts.push(title);
-
-    if (sharedText) {
-      const alreadyHasTitle = title && sharedText.startsWith(title);
-      if (!alreadyHasTitle) parts.push(sharedText);
-    }
-
-    if (sharedUrl) {
-      const alreadyInText = sharedText.includes(sharedUrl);
-      if (!alreadyInText) parts.push(sharedUrl);
-    }
-
-    return parts.join("\n").trim();
+  function toggleAccount(accountId: string) {
+    selectedAccountIds = selectedAccountIds.includes(accountId)
+      ? selectedAccountIds.filter((id) => id !== accountId)
+      : [...selectedAccountIds, accountId];
+    localStorage.setItem("selectedAccounts", JSON.stringify(selectedAccountIds));
   }
+
+  // ---------------------------------------------------------------------------
+  // Share target / intent
+  // ---------------------------------------------------------------------------
 
   function extractShareContent(url: URL): string {
     const title = url.searchParams.get("title") ?? "";
@@ -124,62 +250,160 @@
     loadHashtagHistory();
 
     const shareContent = extractShareContent(page.url);
+    const isSharedRedirect = page.url.searchParams.has("shared");
 
-    if (shareContent) {
-      sessionStorage.setItem("pendingShareText", shareContent);
+    let pendingShare: PendingShare | null = null;
+    try {
+      pendingShare = await loadPendingShare();
+      if (shareContent) {
+        pendingShare = { text: shareContent, files: pendingShare?.files ?? [] };
+        await savePendingShare(pendingShare);
+      }
+    } catch (err) {
+      console.error(err);
+      if (shareContent) pendingShare = { text: shareContent, files: [] };
     }
 
-    const pendingShare = sessionStorage.getItem("pendingShareText");
-
-    if (pendingShare) {
-      text = pendingShare;
-      $urlQuery = pendingShare;
+    if (pendingShare?.text) {
+      text = pendingShare.text;
+      $urlQuery = pendingShare.text;
     }
 
     const login = await hasSession();
     if (!login) return;
 
     if (pendingShare) {
-      sessionStorage.removeItem("pendingShareText");
+      clearPendingShare().catch((err) => console.error(err));
     }
 
     if ($urlQuery !== "") {
       text = $urlQuery;
       $urlQuery = "";
     }
-    if (shareContent) goto("/", { replaceState: true });
+    if (shareContent || isSharedRedirect) goto("/", { replaceState: true });
 
     if (!text) {
       const draft = localStorage.getItem(DRAFT_KEY);
-      if (draft) text = draft;
+      if (draft) {
+        text = draft;
+        draftSaved = draft.trim().length > 0;
+      }
     }
 
     loadAccounts();
     isLoaded = true;
+
+    if (pendingShare?.files.length) void addFiles(pendingShare.files);
   });
 
-  function trimPostContent(postContent: string): string {
-    return postContent.replace(/^[ \t\n\r\u3000]+|[ \t\n\r\u3000]+$/g, "");
+  onDestroy(() => {
+    clearAttachments();
+    clearTimeout(draftTimer);
+    clearTimeout(cardTimer);
+    cardAbort?.abort();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Link card: follow the first URL in the text, with a short debounce
+  // ---------------------------------------------------------------------------
+
+  $effect(() => {
+    const url = firstUrl;
+    if (!isLoaded) return;
+    if (!url || url === dismissedCardUrl || parseBskyPostUrl(url)) {
+      resetLinkCard();
+      return;
+    }
+    if (url === cardRequestUrl) return;
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(() => void loadLinkCard(url), 600);
+  });
+
+  function resetLinkCard() {
+    clearTimeout(cardTimer);
+    cardAbort?.abort();
+    cardRequestUrl = null;
+    linkCard = null;
+    linkCardLoading = false;
   }
 
-  function dismissResults() {
-    lastPostResults = [];
+  async function loadLinkCard(url: string) {
+    cardAbort?.abort();
+    const controller = new AbortController();
+    cardAbort = controller;
+    cardRequestUrl = url;
+    linkCard = null;
+    linkCardLoading = true;
+    try {
+      const card = await fetchLinkCard(url, { signal: controller.signal });
+      if (cardRequestUrl === url) linkCard = card;
+    } catch {
+      if (cardRequestUrl === url) linkCard = null;
+    } finally {
+      if (cardRequestUrl === url) linkCardLoading = false;
+    }
   }
 
-  async function submitForm() {
+  $effect(() => {
+    const target = quoteTarget;
+    const url = firstUrl;
+    if (!isLoaded) return;
+    if (!target || !url) {
+      quoteRequestUrl = null;
+      quotePreview = null;
+      quoteLoading = false;
+      return;
+    }
+    if (url === quoteRequestUrl) return;
+    const viaAccount = accounts.find((a) => selectedAccountIds.includes(a.id) && isBlueskyAccount(a));
+    if (!viaAccount) return;
+    quoteRequestUrl = url;
+    quotePreview = null;
+    quoteLoading = true;
+    fetchQuotePreview(viaAccount.id, target)
+      .then((preview) => {
+        if (quoteRequestUrl === url) quotePreview = preview;
+      })
+      .finally(() => {
+        if (quoteRequestUrl === url) quoteLoading = false;
+      });
+  });
+
+  function removeLinkCard() {
+    dismissedCardUrl = firstUrl;
+    resetLinkCard();
+  }
+
+  async function buildLinkCardInput(): Promise<PostLinkCardInput | null> {
+    if (!linkCard || quoteTarget || readyAttachments.length > 0 || !hasBlueskyTarget) return null;
+    let thumb: File | null = null;
+    if (linkCard.image) {
+      const raw = await fetchCardImage(linkCard.image);
+      if (raw) {
+        const processed = await preprocessImage(raw);
+        if (processed.ok) thumb = processed.file;
+      }
+    }
+    return { uri: linkCard.uri, title: linkCard.title, description: linkCard.description, thumb };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Posting
+  // ---------------------------------------------------------------------------
+
+  async function submitForm(targetIds: string[] = selectedAccountIds) {
     if (isSubmitting) return;
-    const postText = trimPostContent(text);
-    if (!postText.length) return;
-    if (!selectedAccountIds.length) {
-      setMessage("投稿先アカウントを1つ以上選択してください。", "warning");
+    if (!postText.length && readyAttachments.length === 0) return;
+    if (!targetIds.length) {
+      setMessage($t("compose.selectAccount"), "warning");
       return;
     }
     if (hasProcessingAttachments) {
-      setMessage("画像の処理中です。完了までお待ちください。", "warning");
+      setMessage($t("compose.imageProcessing"), "warning");
       return;
     }
     if (hasErroredAttachments) {
-      setMessage("エラーのある画像を修正または削除してください。", "warning");
+      setMessage($t("compose.imageHasError"), "warning");
       return;
     }
 
@@ -187,68 +411,120 @@
     $isLoading = true;
     try {
       const hashtags = extractHashtags(postText);
-      const results = await publishToAccounts(
-        postText,
-        selectedAccountIds,
-        attachments.flatMap((item): PostImageInput[] =>
-          item.processedFile && item.width !== null && item.height !== null
-            ? [
-                {
-                  file: item.processedFile,
-                  width: item.width,
-                  height: item.height,
-                  alt: item.alt || "",
-                },
-              ]
-            : []
-        )
+      const images = readyAttachments.flatMap((item): PostImageInput[] =>
+        item.processedFile && item.width !== null && item.height !== null
+          ? [{ file: item.processedFile, width: item.width, height: item.height, alt: item.alt || "" }]
+          : []
       );
-      lastPostResults = results;
+      const card = await buildLinkCardInput();
+      const results = await publishToAccounts(
+        {
+          items: threadItems,
+          fullText: joinForSinglePost(postText),
+          images,
+          linkCard: card,
+          quote: quoteTarget,
+        },
+        targetIds
+      );
+      // On a retry, keep the earlier successes on screen and replace only the retried rows
+      lastPostResults = mergeResults(lastPostResults, results, targetIds);
       saveHashtagHistory(hashtags);
 
       const successCount = results.filter((item) => item.success).length;
       if (successCount === results.length) {
-        setMessage(`投稿完了 (${successCount}/${results.length})`, "success");
+        setMessage($t("compose.postSuccess", { success: successCount, total: results.length }), "success");
         text = "";
+        dismissedCardUrl = null;
         clearDraft();
         clearAttachments();
+        // Ready for the next one right away
+        await tick();
+        textareaElement?.focus();
       } else if (successCount > 0) {
         const failedHandles = results
           .filter((item) => !item.success)
           .map((item) => `@${item.handle}`)
           .join(", ");
-        setMessage(`一部失敗: ${failedHandles} (${successCount}/${results.length} 成功)`, "warning");
+        setMessage(
+          $t("compose.postPartial", { handles: failedHandles, success: successCount, total: results.length }),
+          "warning"
+        );
       } else {
-        const reason = results[0]?.error ?? "不明なエラー";
-        setMessage(`投稿失敗: ${reason}`, "error");
+        const reason = results[0]?.error ?? $t("common.unknownError");
+        setMessage($t("compose.postFailed", { reason }), "error");
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : "不明なエラー";
-      setMessage(`投稿失敗: ${reason}`, "error");
+      const reason = err instanceof Error ? err.message : $t("common.unknownError");
+      setMessage($t("compose.postFailed", { reason }), "error");
     } finally {
       isSubmitting = false;
       $isLoading = false;
     }
   }
 
-  function copyPostUrl() {
-    const postText = trimPostContent(text);
-    const uri = encodeURIComponent(postText);
-    navigator.clipboard.writeText(location.href + "?intent=" + uri);
-    setMessage("クリップボードにコピーしました。", "success");
+  function mergeResults(previous: MultiPostResult[], next: MultiPostResult[], targetIds: string[]) {
+    const isRetry = previous.some((r) => !r.success && targetIds.includes(r.accountId));
+    if (!isRetry) return next;
+    return previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r);
   }
 
-  function addTemplate() {
-    templateMessages = [
-      ...templateMessages,
-      { key: uuidv4().replace(/-/g, "").substring(0, 16), text },
-    ];
-    localStorage.setItem("texts", JSON.stringify(templateMessages));
+  function retryFailed(accountIds: string[]) {
+    void submitForm(accountIds);
   }
 
-  function setText(setValue: string) {
-    text = setValue;
+  function onComposerKeydown(event: KeyboardEvent) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void submitForm();
+      return;
+    }
+    // Alt + 1..9 toggles the n-th account without leaving the keyboard
+    if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code)) {
+      const account = accounts[Number(event.code.slice(5)) - 1];
+      if (account) {
+        event.preventDefault();
+        toggleAccount(account.id);
+      }
+    }
   }
+
+  function imageFilesFrom(list: DataTransferItemList | FileList | null | undefined): File[] {
+    if (!list) return [];
+    const files: File[] = [];
+    for (const entry of Array.from(list as ArrayLike<DataTransferItem | File>)) {
+      const file = entry instanceof File ? entry : entry.kind === "file" ? entry.getAsFile() : null;
+      if (file && file.type.startsWith("image/")) files.push(file);
+    }
+    return files;
+  }
+
+  // A screenshot or copied image pasted into the text goes straight to the attachments
+  function onComposerPaste(event: ClipboardEvent) {
+    const files = imageFilesFrom(event.clipboardData?.items);
+    if (!files.length) return;
+    const hasText = (event.clipboardData?.getData("text/plain") ?? "").length > 0;
+    if (!hasText) event.preventDefault();
+    void addFiles(files);
+  }
+
+  function onComposerDragOver(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    isDragging = true;
+  }
+
+  function onComposerDrop(event: DragEvent) {
+    isDragging = false;
+    const files = imageFilesFrom(event.dataTransfer?.files);
+    if (!files.length) return;
+    event.preventDefault();
+    void addFiles(files);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text editing helpers
+  // ---------------------------------------------------------------------------
 
   function syncCursorFromTextarea() {
     if (!textareaElement) return;
@@ -256,36 +532,106 @@
     cursorEnd = textareaElement.selectionEnd ?? text.length;
   }
 
+  function autosize() {
+    if (!textareaElement) return;
+    textareaElement.style.height = "auto";
+    textareaElement.style.height = `${textareaElement.scrollHeight}px`;
+  }
+
+  $effect(() => {
+    void text;
+    tick().then(autosize);
+  });
+
+  async function applyTextWithCursor(nextText: string, nextCursor: number) {
+    text = nextText;
+    saveDraft();
+    await tick();
+    textareaElement?.focus();
+    textareaElement?.setSelectionRange(nextCursor, nextCursor);
+    syncCursorFromTextarea();
+  }
+
+  // Inserts at the last known cursor position (replacing the selection) and returns focus to the textarea
+  async function insertAtCursor(value: string) {
+    if (!text) return applyTextWithCursor(value, value.length);
+    const next = insertAtSelection(text, value, cursorStart, cursorEnd);
+    await applyTextWithCursor(next.text, next.cursor);
+  }
+
+  function insertHashtag(tag: string) {
+    const next = insertHashtagAt(text, tag, cursorStart, cursorEnd);
+    void applyTextWithCursor(next.text, next.cursor);
+  }
+
+  function useFromSheet(value: string) {
+    sheetOpen = false;
+    void insertAtCursor(value);
+  }
+
+  function saveCurrentAsTemplate() {
+    if (!postText) return;
+    saveTemplates([...templateMessages, { key: newKey(), text: postText }]);
+    setMessage($t("sheet.saved"), "success");
+  }
+
   function deleteTemplateItem(key: string) {
-    templateMessages = templateMessages.filter((item) => item.key !== key);
-    localStorage.setItem("texts", JSON.stringify(templateMessages));
+    saveTemplates(templateMessages.filter((item) => item.key !== key));
   }
 
-  function toggleAccount(accountId: string) {
-    if (selectedAccountIds.includes(accountId)) {
-      selectedAccountIds = selectedAccountIds.filter((id) => id !== accountId);
-    } else {
-      selectedAccountIds = [...selectedAccountIds, accountId];
-    }
-    localStorage.setItem("selectedAccounts", JSON.stringify(selectedAccountIds));
+  function copyPostUrl() {
+    menuOpen = false;
+    const uri = encodeURIComponent(postText);
+    navigator.clipboard.writeText(`${location.origin}/?intent=${uri}`);
+    setMessage($t("compose.copied"), "success");
   }
 
-  function openImagePicker() {
+  function clearComposer() {
+    menuOpen = false;
+    text = "";
+    dismissedCardUrl = null;
+    clearDraft();
+    clearAttachments();
+    lastPostResults = [];
+    textareaElement?.focus();
+  }
+
+  function dismissGuide() {
+    localStorage.setItem(GUIDE_DISMISSED_KEY, "1");
+    guideVisible = false;
+  }
+
+  function showGuide() {
+    menuOpen = false;
+    localStorage.removeItem(GUIDE_DISMISSED_KEY);
+    guideVisible = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Attachments
+  // ---------------------------------------------------------------------------
+
+  function openPicker(input: HTMLInputElement | null) {
     if (hasProcessingAttachments) {
-      setMessage("画像の処理が完了するまでお待ちください。", "warning");
+      setMessage($t("compose.waitImageProcessing"), "warning");
       return;
     }
-    imageInput?.click();
+    input?.click();
   }
 
   async function onSelectImages(event: Event) {
     const target = event.target as HTMLInputElement;
     const files = Array.from(target.files ?? []);
+    target.value = "";
+    await addFiles(files);
+  }
+
+  async function addFiles(files: File[]) {
     if (!files.length) return;
 
-    const incoming = files.slice(0, Math.max(0, 4 - attachments.length));
+    const incoming = files.slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length));
     if (incoming.length < files.length) {
-      setMessage("画像は最大4枚まで添付できます。", "warning");
+      setMessage($t("compose.imageLimit"), "warning");
     }
     const placeholders: AttachmentItem[] = incoming.map((file) => ({
       id: crypto.randomUUID(),
@@ -304,23 +650,43 @@
     }));
 
     attachments = [...attachments, ...placeholders];
-    target.value = "";
 
     await Promise.all(
       placeholders.map(async (placeholder) => {
         const result = await preprocessImage(placeholder.originalFile);
-        attachments = await updateAttachmentAfterProcessing(attachments, placeholder.id, result);
-        if (!result.ok) {
-          setMessage(result.error, "error");
-        }
+        attachments = attachments.map((item) => {
+          if (item.id !== placeholder.id) return item;
+          if (!result.ok) {
+            return {
+              ...item,
+              status: "error" as const,
+              errorMessage: result.error,
+              processedSize: result.bytes,
+              width: result.width,
+              height: result.height,
+            };
+          }
+          URL.revokeObjectURL(item.previewUrl);
+          return {
+            ...item,
+            processedFile: result.file,
+            previewUrl: URL.createObjectURL(result.file),
+            status: "ready" as const,
+            errorMessage: "",
+            processedSize: result.bytes,
+            width: result.width,
+            height: result.height,
+            outputType: result.outputType,
+            convertedFrom: result.convertedFrom,
+          };
+        });
+        if (!result.ok) setMessage(result.error, "error");
       })
     );
   }
 
   function updateAttachmentAlt(id: string, value: string) {
-    attachments = attachments.map((item) =>
-      item.id === id ? { ...item, alt: value } : item
-    );
+    attachments = attachments.map((item) => (item.id === id ? { ...item, alt: value } : item));
   }
 
   function removeAttachment(id: string) {
@@ -334,413 +700,377 @@
     attachments = [];
   }
 
-  async function updateAttachmentAfterProcessing(
-    current: AttachmentItem[],
-    attachmentId: string,
-    result: Awaited<ReturnType<typeof preprocessImage>>
-  ) {
-    return current.map((item) => {
-      if (item.id !== attachmentId) return item;
-
-      if (!result.ok) {
-        return {
-          ...item,
-          status: "error" as const,
-          errorMessage: result.error,
-          processedSize: result.bytes,
-          width: result.width,
-          height: result.height,
-          outputType: null,
-          convertedFrom: null,
-        };
-      }
-
-      URL.revokeObjectURL(item.previewUrl);
-      return {
-        ...item,
-        processedFile: result.file,
-        previewUrl: URL.createObjectURL(result.file),
-        status: "ready" as const,
-        errorMessage: "",
-        processedSize: result.bytes,
-        width: result.width,
-        height: result.height,
-        outputType: result.outputType,
-        convertedFrom: result.convertedFrom,
-      };
-    });
+  function onWindowClick(event: MouseEvent) {
+    if (!menuOpen) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest(".more")) menuOpen = false;
   }
-
-  function saveHashtagHistory(tags: string[]) {
-    if (!tags.length) return;
-    const current = JSON.parse(localStorage.getItem("hashtagHistory") ?? "[]") as string[];
-    const latestFirst = [...new Set([...tags.slice().reverse(), ...current])];
-    localStorage.setItem("hashtagHistory", JSON.stringify(latestFirst));
-    hashtagHistory = latestFirst;
-  }
-
-  onDestroy(() => {
-    clearAttachments();
-    clearTimeout(draftTimer);
-  });
-
-  function mimeShortLabel(type: string | null) {
-    if (type === "image/jpeg") return "JPG";
-    if (type === "image/png") return "PNG";
-    if (type === "image/webp") return "WEBP";
-    return "IMG";
-  }
-
-  function sanitizeTag(tag: string) {
-    return tag.replace(/^#+/u, "").trim().toLowerCase();
-  }
-
-  function getActiveHashtagState(source: string, selectionStart: number, selectionEnd: number) {
-    const left = source.slice(0, selectionStart);
-    const right = source.slice(selectionEnd);
-    const match = left.match(/(^|\s)#([^\s#]*)$/u);
-    if (!match) {
-      return { query: null, start: -1, end: -1 };
-    }
-
-    const query = match[2].toLowerCase();
-    const start = selectionStart - query.length - 1;
-    const rightTokenLength = (right.match(/^[^\s#]*/u)?.[0] ?? "").length;
-    return {
-      query,
-      start,
-      end: selectionEnd + rightTokenLength,
-    };
-  }
-
-  function getSuggestedHashtags(history: string[]) {
-    return history.slice(0, 8);
-  }
-
-  async function insertHashtag(tag: string) {
-    const normalized = sanitizeTag(tag);
-    if (!normalized) return;
-
-    const active = getActiveHashtagState(text, cursorStart, cursorEnd);
-    let nextText: string;
-    let nextCursor: number;
-
-    if (active.query !== null && active.start >= 0) {
-      const replacement = `#${normalized} `;
-      nextText = `${text.slice(0, active.start)}${replacement}${text.slice(active.end)}`;
-      nextCursor = active.start + replacement.length;
-    } else {
-      const spacer = text.length === 0 || /\s$/u.test(text) ? "" : " ";
-      const addition = `${spacer}#${normalized} `;
-      nextText = `${text}${addition}`;
-      nextCursor = nextText.length;
-    }
-
-    text = nextText;
-    await tick();
-    textareaElement?.focus();
-    textareaElement?.setSelectionRange(nextCursor, nextCursor);
-    syncCursorFromTextarea();
-  }
-
-  $: charCount = trimPostContent(text).length;
-  $: hasProcessingAttachments = attachments.some((item) => item.status === "processing");
-  $: hasErroredAttachments = attachments.some((item) => item.status === "error");
-  $: suggestedHashtags = getSuggestedHashtags(hashtagHistory);
 </script>
 
+<svelte:window onclick={onWindowClick} />
+
 {#if isLoaded}
-  <AccountFilterBar
-    {accounts}
-    selectedAccountIds={selectedAccountIds}
-    toggleAccount={toggleAccount}
-    label="投稿先"
-  />
-
-  <!-- Composer Card -->
-  <section class="card composer">
-    <input
-      bind:this={imageInput}
-      type="file"
-      accept="image/jpeg,image/png,image/webp"
-      multiple
-      class="hidden-image-input"
-      onchange={onSelectImages}
+  <div class="compose">
+    <AccountPicker
+      {accounts}
+      {selectedAccountIds}
+      {toggleAccount}
+      status={draftSaved ? $t("compose.draftSaved") : ""}
     />
-    <textarea
-      bind:this={textareaElement}
-      bind:value={text}
-      placeholder="いまどうしてる？"
-      oninput={() => { syncCursorFromTextarea(); saveDraft(); }}
-      onclick={syncCursorFromTextarea}
-      onkeyup={syncCursorFromTextarea}
-      onselect={syncCursorFromTextarea}
-    ></textarea>
 
-    {#if hashtagHistory.length > 0}
-      <div class="hashtag-panel">
-        <div class="hashtag-list">
-          {#each suggestedHashtags as tag (tag)}
-            <button class="hashtag-chip" onclick={() => insertHashtag(tag)}>
-              #{tag}
-            </button>
+    {#if lastPostResults.length > 0}
+      <PostResultPanel
+        results={lastPostResults}
+        onDismiss={() => (lastPostResults = [])}
+        onRetry={retryFailed}
+        retrying={isSubmitting}
+      />
+    {/if}
+
+    <section
+      class="card composer"
+      class:dragging={isDragging}
+      ondragover={onComposerDragOver}
+      ondragleave={() => (isDragging = false)}
+      ondrop={onComposerDrop}
+      aria-label={$t("compose.placeholder")}
+    >
+      <input
+        bind:this={imageInput}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        multiple
+        hidden
+        onchange={onSelectImages}
+      />
+      <input
+        bind:this={cameraInput}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        capture="environment"
+        hidden
+        onchange={onSelectImages}
+      />
+      <textarea
+        bind:this={textareaElement}
+        bind:value={text}
+        class="composer-input"
+        aria-label={$t("compose.placeholder")}
+        placeholder={$t("compose.placeholder")}
+        rows="4"
+        oninput={() => {
+          syncCursorFromTextarea();
+          saveDraft();
+        }}
+        onclick={syncCursorFromTextarea}
+        onkeyup={syncCursorFromTextarea}
+        onselect={syncCursorFromTextarea}
+        onkeydown={onComposerKeydown}
+        onpaste={onComposerPaste}
+      ></textarea>
+
+      {#if isThread}
+        <ThreadPreview items={threadItems} />
+      {/if}
+
+      {#if attachments.length > 0}
+        <AttachmentGrid {attachments} onRemove={removeAttachment} onAltChange={updateAttachmentAlt} />
+      {/if}
+      {#if quoteTarget}
+        <QuotePreview quote={quotePreview} loading={quoteLoading} onRemove={removeLinkCard} />
+      {:else if attachments.length > 0}
+        {#if firstUrl && hasBlueskyTarget}
+          <p class="composer-note">{$t("linkCard.imagesFirst")}</p>
+        {/if}
+      {:else if hasBlueskyTarget}
+        <LinkCardPreview card={linkCard} loading={linkCardLoading} onRemove={removeLinkCard} />
+      {/if}
+
+      {#if frequentTags.length > 0}
+        <div class="tags" aria-label={$t("compose.frequentTags")}>
+          {#each frequentTags as tag (tag)}
+            <button type="button" class="tag" onclick={() => insertHashtag(tag)}>#{tag}</button>
           {/each}
         </div>
-      </div>
+      {/if}
+    </section>
+
+    {#if guideVisible}
+      <FeatureGuide onInsert={insertAtCursor} onCopyShareUrl={copyPostUrl} onDismiss={dismissGuide} />
     {/if}
 
-    {#if attachments.length > 0}
-      <div class="image-thumbs">
-        {#each attachments as attachment (attachment.id)}
-          <div class="image-thumb-group">
-            <div class="image-thumb" class:error={attachment.status === "error"}>
-              <img src={attachment.previewUrl} alt={attachment.originalFile.name} />
-              {#if attachment.status !== "processing"}
-                <button
-                  class="image-thumb-remove"
-                  title="画像を削除"
-                  onclick={() => removeAttachment(attachment.id)}
-                >
-                  ×
-                </button>
-              {/if}
+    <div class="action-bar">
+      <div class="tools">
+        <button
+          type="button"
+          class="tool"
+          onclick={() => openPicker(imageInput)}
+          disabled={attachments.length >= MAX_ATTACHMENTS}
+          aria-label={$t("compose.attachImage")}
+          title={$t("compose.attachImage")}
+        >
+          <Icon name="image" size={22} />
+        </button>
+        <button
+          type="button"
+          class="tool"
+          onclick={() => openPicker(cameraInput)}
+          disabled={attachments.length >= MAX_ATTACHMENTS}
+          aria-label={$t("compose.takePhoto")}
+          title={$t("compose.takePhoto")}
+        >
+          <Icon name="camera" size={22} />
+        </button>
+        <button
+          type="button"
+          class="tool"
+          onclick={() => (sheetOpen = true)}
+          aria-label={$t("compose.templatesAndTags")}
+          title={$t("compose.templatesAndTags")}
+        >
+          <Icon name="bookmark" size={22} />
+        </button>
+        <div class="more">
+          <button
+            type="button"
+            class="tool"
+            onclick={() => (menuOpen = !menuOpen)}
+            aria-label={$t("compose.more")}
+            title={$t("compose.more")}
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+          >
+            <Icon name="more" size={22} />
+          </button>
+          {#if menuOpen}
+            <div class="menu" role="menu">
+              <button type="button" role="menuitem" onclick={copyPostUrl}>
+                <Icon name="share" size={16} />{$t("compose.copyShareUrl")}
+              </button>
+              <button type="button" role="menuitem" onclick={showGuide}>
+                <Icon name="help" size={16} />{$t("guide.show")}
+              </button>
+              <button type="button" role="menuitem" class="danger" onclick={clearComposer}>
+                <Icon name="eraser" size={16} />{$t("compose.clear")}
+              </button>
             </div>
-            <div class="image-meta">
-              {#if attachment.status === "processing"}
-                <span class="image-badge">処理中...</span>
-              {:else if attachment.status === "error"}
-                <span class="image-error">{attachment.errorMessage}</span>
-              {:else}
-                <span class="image-badge">
-                  {attachment.width}x{attachment.height} / {Math.round((attachment.processedSize ?? 0) / 1024)}KB
-                </span>
-                {#if attachment.convertedFrom}
-                  <span class="image-badge image-converted">
-                    {mimeShortLabel(attachment.convertedFrom)}→{mimeShortLabel(attachment.outputType)}
-                  </span>
-                {/if}
-                <input
-                  type="text"
-                  class="alt-input"
-                  placeholder="ALT"
-                  value={attachment.alt}
-                  oninput={(e) => updateAttachmentAlt(attachment.id, (e.target as HTMLInputElement).value)}
-                />
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-
-    <div class="composer-footer">
-      <div class="composer-footer-left">
-        <span class="char-count" class:warn={charCount > 250} class:over={charCount > 300}>
-          {charCount} / 300
-        </span>
-        <div class="secondary-actions">
-          <button onclick={addTemplate} class="btn btn-ghost btn-sm btn-icon-only" title="テンプレートに保存" aria-label="テンプレートに保存"><Icon name="plus" size={14} /></button>
-          <button onclick={copyPostUrl} class="btn btn-ghost btn-sm btn-icon-only" title="共有URLをコピー" aria-label="共有URLをコピー"><Icon name="external-link" size={14} /></button>
+          {/if}
         </div>
       </div>
-      <div class="primary-actions">
-        <button onclick={openImagePicker} class="btn btn-outline btn-sm btn-icon-only" aria-label="画像を添付"><Icon name="image" size={16} /></button>
-        <button onclick={submitForm} class="btn btn-primary" disabled={isSubmitting}>
-          {isSubmitting ? "送信中..." : "Lift Off!"}
-        </button>
-      </div>
+      {#if isThread}
+        <span class="thread-badge">{$t("thread.badge", { count: threadItems.length })}</span>
+      {/if}
+      {#if hasBlueskyTarget}
+        <CharRing count={lastItemCount} max={BSKY_MAX_GRAPHEMES} />
+      {/if}
+      <button
+        type="button"
+        class="post"
+        onclick={() => submitForm()}
+        disabled={!canPost}
+        title={$t("compose.postShortcut")}
+      >
+        <Icon name="send" size={16} />
+        {isSubmitting ? $t("compose.sending") : $t("compose.post")}
+      </button>
     </div>
-  </section>
+  </div>
 
-  {#if lastPostResults.length > 0}
-    <PostResultPanel results={lastPostResults} onDismiss={dismissResults} />
-  {/if}
-
-  <!-- Templates -->
-  {#if templateMessages.length > 0}
-    <div class="section-title">
-      <span>テンプレート</span>
-      <span class="badge">{templateMessages.length}</span>
-    </div>
-    <section class="template-list">
-      {#each templateMessages as item (item.key)}
-        <TemplateMessage {item} {setText} {deleteTemplateItem} />
-      {/each}
-    </section>
-  {/if}
+  <TemplateSheet
+    open={sheetOpen}
+    templates={templateMessages}
+    hashtags={hashtagHistory}
+    canSave={postText.length > 0}
+    {drafts}
+    onStash={stashCurrent}
+    onRestore={restoreDraft}
+    onDeleteDraft={deleteDraft}
+    onUse={useFromSheet}
+    onSaveCurrent={saveCurrentAsTemplate}
+    onDeleteTemplate={deleteTemplateItem}
+    onDeleteTag={deleteHashtag}
+    onClose={() => (sheetOpen = false)}
+  />
 {/if}
 
 <style>
+  .compose {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: calc(100dvh - 190px);
+  }
   .composer {
-    margin-top: 4px;
-  }
-  .hidden-image-input {
-    display: none;
-  }
-  textarea {
-    width: 100%;
-    min-height: 110px;
-    resize: vertical;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--panel-soft);
-    color: var(--text);
-    padding: 10px;
-    font-size: var(--font-base);
-    line-height: 1.45;
-    font-family: inherit;
-  }
-  textarea:focus {
-    outline: none;
-    border-color: var(--primary);
-  }
-  textarea::placeholder {
-    color: var(--muted);
-  }
-  .image-thumbs {
+    flex: 1;
     display: flex;
-    gap: 6px;
-    margin-top: 8px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
   }
-  .hashtag-panel {
-    margin-top: 8px;
-  }
-  .hashtag-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .hashtag-chip {
-    border: 1px solid rgba(56, 189, 248, 0.28);
-    border-radius: var(--radius-full);
-    background: rgba(56, 189, 248, 0.08);
-    color: var(--primary);
-    padding: 4px 10px;
-    font-size: var(--font-sm);
-    line-height: 1.2;
-    cursor: pointer;
-    font-family: inherit;
-  }
-  .hashtag-chip:hover {
-    background: rgba(56, 189, 248, 0.15);
-  }
-  .image-thumb-group {
-    width: 72px;
-  }
-  .image-thumb {
-    width: 56px;
-    height: 56px;
-    border-radius: var(--radius-sm);
-    background: var(--panel-soft);
-    border: 1px solid var(--border);
-    position: relative;
-    overflow: hidden;
-    flex-shrink: 0;
-  }
-  .image-thumb.error {
-    border-color: var(--danger);
-  }
-  .image-thumb img {
+  .composer-input {
     width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .image-thumb-remove {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    width: 18px;
-    height: 18px;
-    border-radius: var(--radius-full);
-    background: rgba(0, 0, 0, 0.75);
-    color: var(--panel);
+    min-height: 120px;
+    max-height: 55dvh;
+    resize: none;
     border: none;
-    cursor: pointer;
-    font-size: var(--font-2xs);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    line-height: 1;
-  }
-  .image-meta {
-    margin-top: 4px;
-  }
-  .image-badge,
-  .image-error {
-    display: block;
-    font-size: var(--font-xs);
-    line-height: 1.35;
-    color: var(--muted);
-    word-break: break-word;
-  }
-  .image-error {
-    color: var(--danger-soft);
-  }
-  .image-converted {
-    color: var(--primary);
-  }
-  .alt-input {
-    margin-top: 3px;
-    width: 100%;
-    padding: 2px 4px;
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    background: var(--panel-soft);
+    background: transparent;
     color: var(--text);
-    font-size: var(--font-2xs);
+    padding: 0;
+    font-size: 17px;
+    line-height: 1.6;
     font-family: inherit;
   }
-  .alt-input:focus {
+  .composer-input:focus {
     outline: none;
-    border-color: var(--primary);
   }
-  .alt-input::placeholder {
+  .composer-input::placeholder {
+    color: var(--placeholder);
+  }
+  .composer:focus-within {
+    border-color: var(--primary-border);
+  }
+  .composer.dragging {
+    border-style: dashed;
+    border-color: var(--primary);
+    background: var(--primary-soft);
+  }
+  .thread-badge {
+    font-size: var(--font-2xs);
+    font-weight: 700;
+    color: var(--primary);
+    background: var(--primary-soft);
+    border-radius: var(--radius-full);
+    padding: 4px 8px;
+    white-space: nowrap;
+  }
+  .composer-note {
+    margin: 0;
+    font-size: var(--font-2xs);
     color: var(--muted);
-    font-weight: 600;
+  }
+  .tags {
+    margin-top: auto;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .tag {
+    flex-shrink: 0;
+    border: 1px solid var(--primary-border);
+    border-radius: var(--radius-full);
+    background: var(--primary-soft);
+    color: var(--primary);
+    padding: 7px 12px;
+    font-size: var(--font-xs);
+    font-family: inherit;
+    cursor: pointer;
   }
 
-  .composer-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-top: 10px;
-    gap: 6px;
-  }
-  .composer-footer-left {
+  /* The action bar stays at the bottom of the screen, above the bottom nav,
+     and right above the keyboard while typing (see interactive-widget in app.html). */
+  .action-bar {
+    position: sticky;
+    bottom: var(--action-bar-offset, 0px);
+    z-index: 20;
     display: flex;
     align-items: center;
     gap: 8px;
+    padding: 8px 0;
+    background: var(--bg);
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 1;
     min-width: 0;
   }
-  .char-count {
-    font-size: var(--font-sm);
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-  }
-  .char-count.warn { color: var(--warning); }
-  .char-count.over { color: var(--danger); font-weight: 600; }
-  .secondary-actions {
+  .tool {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: none;
+    background: transparent;
+    color: var(--text-soft);
     display: flex;
-    gap: 2px;
     align-items: center;
+    justify-content: center;
+    cursor: pointer;
   }
-  .primary-actions {
+  .tool:hover {
+    background: var(--panel-hover);
+  }
+  .tool:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .post {
+    height: 44px;
+    padding: 0 20px;
+    border-radius: var(--radius-full);
+    border: none;
+    background: var(--primary);
+    color: var(--primary-contrast);
+    font-size: 15px;
+    font-weight: 700;
+    font-family: inherit;
     display: flex;
+    align-items: center;
     gap: 6px;
-    align-items: center;
+    cursor: pointer;
     flex-shrink: 0;
+  }
+  .post:hover {
+    background: var(--primary-hover);
+  }
+  .post:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .more {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    bottom: 52px;
+    left: 0;
+    min-width: 240px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-lg);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    z-index: 30;
+  }
+  .menu button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    font-size: var(--font-sm);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: var(--panel-hover);
+  }
+  .menu .danger {
+    color: var(--danger);
   }
 
-  .template-list {
-    display: grid;
-    gap: 4px;
-  }
-  @media (max-width: 480px) {
-    textarea { min-height: 80px; font-size: var(--font-base); padding: 10px; }
-    .image-thumb-group { width: 60px; }
-    .image-thumb { width: 44px; height: 44px; }
-    .primary-actions { gap: 4px; }
+  @media (max-width: 767px) {
+    .compose {
+      min-height: calc(100dvh - 160px);
+    }
   }
 </style>

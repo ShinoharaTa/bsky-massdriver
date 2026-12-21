@@ -3,31 +3,22 @@
   import { goto } from "$app/navigation";
   import { afterNavigate } from "$app/navigation";
   import Icon from "./Icon.svelte";
-  import { getProfileForAccount, getStoredAccounts, type StoredAccount } from "../lib/script/bsky";
+  import { getStoredAccounts, type StoredAccount } from "../lib/script/bsky";
+  import { avatars as accountAvatars, loadAvatars } from "../stores/avatars";
+  import { t, type MessageKey } from "../lib/i18n";
 
-  const navItems = [
-    { href: "/", icon: "post", label: "投稿" },
-    { href: "/notifications", icon: "bell", label: "通知" },
-    { href: "/posts", icon: "list", label: "管理" },
-    { href: "/account", icon: "user", label: "アカウント" },
+  const navItems: { href: string; icon: string; labelKey: MessageKey }[] = [
+    { href: "/", icon: "post", labelKey: "nav.post" },
+    { href: "/notifications", icon: "bell", labelKey: "nav.notifications" },
+    { href: "/posts", icon: "list", labelKey: "nav.manage" },
+    { href: "/account", icon: "user", labelKey: "nav.account" },
   ];
 
   let accounts: StoredAccount[] = $state([]);
-  let accountAvatars: Record<string, string | null> = $state({});
 
-  async function loadAccounts() {
+  function loadAccounts() {
     accounts = getStoredAccounts();
-    const entries = await Promise.all(
-      accounts.map(async (account) => {
-        try {
-          const profile = await getProfileForAccount(account.id);
-          return [account.id, profile?.avatar ?? null] as const;
-        } catch {
-          return [account.id, null] as const;
-        }
-      }),
-    );
-    accountAvatars = Object.fromEntries(entries);
+    loadAvatars(accounts);
   }
 
   afterNavigate(() => {
@@ -50,22 +41,22 @@
     {#each navItems as item (item.href)}
       <a href={item.href} class="sidebar-nav-item" class:active={isActive(item.href)}>
         <span class="sidebar-nav-icon"><Icon name={item.icon} size={20} /></span>
-        {item.label}
+        {$t(item.labelKey)}
       </a>
     {/each}
   </nav>
 
   <div class="sidebar-footer-links">
-    <a href="/information" class="sidebar-footer-link">使い方</a>
+    <a href="/information" class="sidebar-footer-link">{$t("common.howToUse")}</a>
     <a href="https://github.com/ShinoharaTa/bsky-massdriver" target="_blank" rel="noreferrer" class="sidebar-footer-link">GitHub</a>
   </div>
 
   <div class="sidebar-accounts">
     {#each accounts as account (account.id)}
       <div class="sidebar-account-item">
-        {#if accountAvatars[account.id]}
+        {#if $accountAvatars[account.id]}
           <img
-            src={accountAvatars[account.id] ?? ""}
+            src={$accountAvatars[account.id] ?? ""}
             alt={account.handle}
             class="sidebar-avatar-img"
           />
@@ -79,7 +70,7 @@
     {/each}
     <button class="sidebar-account-add" onclick={() => goto("/account")}>
       <Icon name="plus" size={16} />
-      <span>追加</span>
+      <span>{$t("common.add")}</span>
     </button>
   </div>
 </aside>
@@ -139,7 +130,7 @@
     color: var(--text);
   }
   .sidebar-nav-item.active {
-    background: rgba(2, 132, 199, 0.08);
+    background: var(--primary-soft);
     color: var(--primary);
     font-weight: 600;
   }
@@ -205,9 +196,9 @@
   }
 
   .nostr-fb {
-    border-color: rgba(139, 92, 246, 0.4);
-    background: rgba(139, 92, 246, 0.12);
-    color: rgba(139, 92, 246, 0.9);
+    border-color: var(--nostr-border);
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
   }
 
   .sidebar-account-add {

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
+  import { t } from "../../lib/i18n";
+  import { savePendingShare } from "../../lib/share/pendingShare";
 
   function composeShareText(title: string, text: string, url: string): string {
     const parts: string[] = [];
@@ -20,7 +22,7 @@
     return parts.join("\n");
   }
 
-  onMount(() => {
+  onMount(async () => {
     const searchParams = new URLSearchParams(window.location.search);
     const composed = composeShareText(
       searchParams.get("title") ?? "",
@@ -29,7 +31,11 @@
     );
 
     if (composed) {
-      sessionStorage.setItem("pendingShareText", composed);
+      try {
+        await savePendingShare({ text: composed, files: [] });
+      } catch (err) {
+        console.error(err);
+      }
     }
 
     goto(composed ? `/?intent=${encodeURIComponent(composed)}` : "/", { replaceState: true });
@@ -37,7 +43,7 @@
 </script>
 
 <div class="share-loading">
-  <p>共有内容を読み込んでいます…</p>
+  <p>{$t("share.loading")}</p>
 </div>
 
 <style>
