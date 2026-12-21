@@ -3,7 +3,7 @@
   import { page } from "$app/state";
   import { goto, afterNavigate } from "$app/navigation";
   import { v4 as uuidv4 } from "uuid";
-  import { preprocessImage } from "../lib/script/image";
+  import { preprocessImage, type ImagePreprocessConfig } from "../lib/script/image";
   import {
     clearPendingShare,
     composeShareText,
@@ -12,6 +12,7 @@
     type PendingShare,
   } from "../lib/share/pendingShare";
   import {
+    BSKY_IMAGES_PER_POST,
     getStoredAccounts,
     hasSession,
     fetchQuotePreview,
@@ -114,7 +115,11 @@
   // What Bluesky gets: the quoted URL leaves the text, and anything over 300 becomes a thread
   const blueskyText = $derived(quoteTarget && firstUrl ? removeUrlFromText(postText, firstUrl) : postText);
   const threadItems = $derived(hasBlueskyTarget ? splitIntoThread(blueskyText) : [postText]);
-  const isThread = $derived(threadItems.length > 1);
+  // Images past the per-post limit continue in extra thread items on Bluesky
+  const blueskyPostCount = $derived(
+    Math.max(threadItems.length, Math.ceil(readyAttachments.length / BSKY_IMAGES_PER_POST))
+  );
+  const isThread = $derived(hasBlueskyTarget && blueskyPostCount > 1);
   const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
   const canPost = $derived(
     !isSubmitting &&
@@ -422,6 +427,7 @@
           items: threadItems,
           fullText: joinForSinglePost(postText),
           images,
+          imagesFor: (config) => imagesForPlatform(config),
           linkCard: card,
           quote: quoteTarget,
         },
@@ -631,7 +637,7 @@
 
     const incoming = files.slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length));
     if (incoming.length < files.length) {
-      setMessage($t("compose.imageLimit"), "warning");
+      setMessage($t("compose.imageLimit", { max: MAX_ATTACHMENTS }), "warning");
     }
     const placeholders: AttachmentItem[] = incoming.map((file) => ({
       id: crypto.randomUUID(),
@@ -685,6 +691,34 @@
     );
   }
 
+  // The same photos, prepared again from the original for another platform's limits
+  // (e.g. sharper WebP for Nostr, larger files for Mastodon). Cached per attachment and settings.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not UI state
+  const variantCache = new Map<string, Promise<PostImageInput | null>>();
+
+  async function imagesForPlatform(config: ImagePreprocessConfig): Promise<PostImageInput[]> {
+    const key = JSON.stringify(config);
+    const prepared = await Promise.all(
+      readyAttachments.map((item) => {
+        const cacheKey = `${item.id}:${key}`;
+        let pending = variantCache.get(cacheKey);
+        if (!pending) {
+          pending = preprocessImage(item.originalFile, config).then((result) =>
+            result.ok
+              ? { file: result.file, width: result.width, height: result.height, alt: item.alt || "" }
+              : item.processedFile && item.width && item.height
+                ? { file: item.processedFile, width: item.width, height: item.height, alt: item.alt || "" }
+                : null
+          );
+          variantCache.set(cacheKey, pending);
+        }
+        // ALT may have changed since the variant was made
+        return pending.then((image): PostImageInput | null => (image ? { ...image, alt: item.alt || "" } : null));
+      })
+    );
+    return prepared.filter((image): image is PostImageInput => image !== null);
+  }
+
   function updateAttachmentAlt(id: string, value: string) {
     attachments = attachments.map((item) => (item.id === id ? { ...item, alt: value } : item));
   }
@@ -698,6 +732,7 @@
   function clearAttachments() {
     for (const attachment of attachments) URL.revokeObjectURL(attachment.previewUrl);
     attachments = [];
+    variantCache.clear();
   }
 
   function onWindowClick(event: MouseEvent) {
@@ -770,11 +805,14 @@
       ></textarea>
 
       {#if isThread}
-        <ThreadPreview items={threadItems} />
+        <ThreadPreview items={threadItems} extraImagePosts={blueskyPostCount - threadItems.length} />
       {/if}
 
       {#if attachments.length > 0}
         <AttachmentGrid {attachments} onRemove={removeAttachment} onAltChange={updateAttachmentAlt} />
+        {#if attachments.length > 4}
+          <p class="composer-note">{$t("compose.imagesSplit")}</p>
+        {/if}
       {/if}
       {#if quoteTarget}
         <QuotePreview quote={quotePreview} loading={quoteLoading} onRemove={removeLinkCard} />
@@ -858,7 +896,7 @@
         </div>
       </div>
       {#if isThread}
-        <span class="thread-badge">{$t("thread.badge", { count: threadItems.length })}</span>
+        <span class="thread-badge">{$t("thread.badge", { count: blueskyPostCount })}</span>
       {/if}
       {#if hasBlueskyTarget}
         <CharRing count={lastItemCount} max={BSKY_MAX_GRAPHEMES} />

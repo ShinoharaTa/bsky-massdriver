@@ -2,7 +2,7 @@ import { browser } from "$app/environment";
 import type { AtpSessionData } from "@atproto/api";
 import { translate } from "../i18n";
 
-export type Platform = "bluesky" | "nostr";
+export type Platform = "bluesky" | "nostr" | "mastodon";
 
 export type BlueskyStoredAccount = {
   id: string;
@@ -19,7 +19,19 @@ export type NostrStoredAccount = {
   pubkey: string;
 };
 
-export type StoredAccount = BlueskyStoredAccount | NostrStoredAccount;
+/** A Mastodon-API account (Mastodon, and servers that speak the same API) reached over ActivityPub */
+export type MastodonStoredAccount = {
+  id: string;
+  /** user@instance */
+  handle: string;
+  platform: "mastodon";
+  /** https origin of the instance, e.g. https://mastodon.social */
+  instance: string;
+  accessToken: string;
+  avatar?: string | null;
+};
+
+export type StoredAccount = BlueskyStoredAccount | NostrStoredAccount | MastodonStoredAccount;
 
 export const MAX_ACCOUNTS = 10;
 const ACCOUNTS_KEY = "accounts";
@@ -39,7 +51,7 @@ export function readAccounts(): StoredAccount[] {
 }
 
 function migrateAccountRecord(raw: Record<string, unknown>): StoredAccount {
-  if (raw.platform === "bluesky" || raw.platform === "nostr") {
+  if (raw.platform === "bluesky" || raw.platform === "nostr" || raw.platform === "mastodon") {
     return raw as unknown as StoredAccount;
   }
   return { ...raw, platform: "bluesky" } as unknown as StoredAccount;
@@ -119,4 +131,20 @@ export function isBlueskyAccount(account: StoredAccount): account is BlueskyStor
 
 export function isNostrAccount(account: StoredAccount): account is NostrStoredAccount {
   return account.platform === "nostr";
+}
+
+export function isMastodonAccount(account: StoredAccount): account is MastodonStoredAccount {
+  return account.platform === "mastodon";
+}
+
+export function platformLabel(platform: Platform): string {
+  if (platform === "nostr") return "Nostr";
+  if (platform === "mastodon") return "Masto";
+  return "Bsky";
+}
+
+export function accountInitial(account: StoredAccount): string {
+  if (account.platform === "nostr") return "N";
+  if (account.platform === "mastodon") return "M";
+  return (account.handle.slice(0, 1) || "?").toUpperCase();
 }

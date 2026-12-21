@@ -3,23 +3,30 @@
   import { t } from "../lib/i18n";
   import Icon from "./Icon.svelte";
 
-  let { items }: { items: string[] } = $props();
+  let { items, extraImagePosts = 0 }: { items: string[]; extraImagePosts?: number } = $props();
+  const total = $derived(items.length + Math.max(0, extraImagePosts));
   let open = $state(false);
 </script>
 
 <div class="thread">
   <button type="button" class="summary" aria-expanded={open} onclick={() => (open = !open)}>
     <Icon name="list" size={16} />
-    <span class="label">{$t("thread.summary", { count: items.length })}</span>
+    <span class="label">{$t("thread.summary", { count: total })}</span>
     <span class="toggle">{open ? $t("thread.hide") : $t("thread.show")}</span>
   </button>
   {#if open}
     <ol class="items">
       {#each items as item, index (index)}
         <li>
-          <span class="no">{index + 1}/{items.length}</span>
+          <span class="no">{index + 1}/{total}</span>
           <span class="body">{item}</span>
           <span class="count">{countGraphemes(item)}</span>
+        </li>
+      {/each}
+      {#each [...Array(Math.max(0, extraImagePosts)).keys()] as extra (extra)}
+        <li>
+          <span class="no">{items.length + extra + 1}/{total}</span>
+          <span class="body muted">{$t("thread.imagesOnly")}</span>
         </li>
       {/each}
     </ol>
@@ -89,6 +96,9 @@
     line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+  .muted {
+    color: var(--muted);
   }
   .hint {
     margin: 0;

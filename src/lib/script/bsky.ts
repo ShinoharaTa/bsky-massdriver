@@ -1,7 +1,7 @@
 import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
 
-import { AtpAgent, RichText } from "@atproto/api";
+import { AtpAgent, RichText, lexicons } from "@atproto/api";
 import type { AtpPersistSessionHandler, AtpSessionData, BlobRef } from "@atproto/api";
 import { bskyPostUrl } from "../compose/text";
 import { setMessage } from "../../stores/MassDriver";
@@ -36,7 +36,8 @@ export { MAX_ACCOUNTS } from "./accounts";
 export { isBlueskyAccount, isNostrAccount } from "./accounts";
 
 const SERVICE = "https://bsky.social";
-export const BSKY_IMAGE_MAX_BYTES = 1_000_000;
+// app.bsky.embed.images allows up to 2 MB per image (formerly 1 MB)
+export const BSKY_IMAGE_MAX_BYTES = 2_000_000;
 export const BSKY_IMAGE_MAX_DIMENSION = 2000;
 
 export type MultiPostResult = {
@@ -500,6 +501,10 @@ export async function getProfileForAccount(accountId: string): Promise<{ avatar?
     };
   }
 
+  if (account.platform === "mastodon") {
+    return { avatar: account.avatar ?? null, handle: account.handle };
+  }
+
   return null;
 }
 
@@ -670,9 +675,38 @@ async function resolvePostRef(agent: AtpAgent, target: QuoteTarget): Promise<Str
   return { uri: found.uri, cid: found.cid };
 }
 
+// app.bsky.embed.images takes up to 4 images. The newer app.bsky.embed.gallery takes more
+// (the schema allows 20; clients are asked to keep to 10 for now). Posts with up to 4 images keep
+// using the images embed, which every client shows; 5 to 10 go into one gallery post.
+const BSKY_IMAGES_EMBED_MAX = 4;
+export const BSKY_GALLERY_SOFT_LIMIT = 10;
+
+function hasGalleryLexicon(): boolean {
+  try {
+    return Boolean(lexicons.getDef("app.bsky.embed.gallery"));
+  } catch {
+    return false;
+  }
+}
+
+/** How many images one Bluesky post can carry with the library in use */
+export const BSKY_IMAGES_PER_POST = hasGalleryLexicon() ? BSKY_GALLERY_SOFT_LIMIT : BSKY_IMAGES_EMBED_MAX;
+
+type UploadedImage = Awaited<ReturnType<typeof uploadImages>>[number];
+
+function mediaEmbed(images: UploadedImage[]): PostEmbed {
+  if (images.length <= BSKY_IMAGES_EMBED_MAX) {
+    return { $type: "app.bsky.embed.images", images } as PostEmbed;
+  }
+  return {
+    $type: "app.bsky.embed.gallery",
+    items: images.map((image) => ({ $type: "app.bsky.embed.gallery#image", ...image })),
+  } as PostEmbed;
+}
+
 async function uploadImages(agent: AtpAgent, imageFiles: PostImageInput[]) {
   return Promise.all(
-    imageFiles.slice(0, 4).map(async ({ file, width, height, alt }) => {
+    imageFiles.map(async ({ file, width, height, alt }) => {
       if (file.size > BSKY_IMAGE_MAX_BYTES) {
         throw new Error(
           translate("error.image.tooLargeAfterPreprocess", {
@@ -728,31 +762,33 @@ export async function postToBluesky(
     const { agent, resume } = createAgentForSession(account);
     await resume();
 
-    const images = imageFiles.length > 0 ? await uploadImages(agent, imageFiles) : [];
+    // Up to BSKY_IMAGES_PER_POST images per post: more images continue in the following thread items
+    const uploaded = imageFiles.length > 0 ? await uploadImages(agent, imageFiles) : [];
+    const imageGroups = chunkItems(uploaded, BSKY_IMAGES_PER_POST);
+    while (items.length < imageGroups.length) items.push("");
+
     const quoteRef = options.quote ? await resolvePostRef(agent, options.quote) : null;
     const card = options.linkCard ?? null;
-    const cardIndex = card && !quoteRef ? Math.max(0, items.findIndex((item) => item.includes(card.uri))) : -1;
-    const firstWithCard = cardIndex === 0 && images.length === 0;
-
-    let firstEmbed: PostEmbed | undefined;
-    if (quoteRef && images.length > 0) {
-      firstEmbed = {
-        $type: "app.bsky.embed.recordWithMedia",
-        record: { $type: "app.bsky.embed.record", record: quoteRef },
-        media: { $type: "app.bsky.embed.images", images },
-      } as PostEmbed;
-    } else if (quoteRef) {
-      firstEmbed = { $type: "app.bsky.embed.record", record: quoteRef } as PostEmbed;
-    } else if (images.length > 0) {
-      firstEmbed = { $type: "app.bsky.embed.images", images } as PostEmbed;
-    } else if (firstWithCard && card) {
-      firstEmbed = (await buildExternalEmbed(agent, card)) as PostEmbed;
-    }
+    let cardIndex = card && !quoteRef ? Math.max(0, items.findIndex((item) => item.includes(card.uri))) : -1;
+    if (cardIndex >= 0 && imageGroups[cardIndex]?.length) cardIndex = -1;
 
     let parent: StrongRef | null = null;
     for (const [index, itemText] of items.entries()) {
-      let embed = index === 0 ? firstEmbed : undefined;
-      if (index > 0 && index === cardIndex && card) embed = (await buildExternalEmbed(agent, card)) as PostEmbed;
+      const images = imageGroups[index] ?? [];
+      let embed: PostEmbed | undefined;
+      if (index === 0 && quoteRef && images.length > 0) {
+        embed = {
+          $type: "app.bsky.embed.recordWithMedia",
+          record: { $type: "app.bsky.embed.record", record: quoteRef },
+          media: mediaEmbed(images),
+        } as PostEmbed;
+      } else if (index === 0 && quoteRef) {
+        embed = { $type: "app.bsky.embed.record", record: quoteRef } as PostEmbed;
+      } else if (images.length > 0) {
+        embed = mediaEmbed(images);
+      } else if (index === cardIndex && card) {
+        embed = (await buildExternalEmbed(agent, card)) as PostEmbed;
+      }
       const reply: { root: StrongRef; parent: StrongRef } | undefined =
         root && parent ? { root, parent } : undefined;
       const created = await createPost(agent, itemText, embed, reply);

@@ -19,6 +19,8 @@
     MEDIA_SERVERS,
     DEFAULT_RELAYS,
   } from "../../lib/script/nostr";
+  import { startMastodonLogin } from "../../lib/script/mastodon";
+  import { accountInitial, platformLabel as labelFor } from "../../lib/script/accounts";
   import { isLoading, setMessage } from "../../stores/MassDriver";
   import { t } from "../../lib/i18n";
 
@@ -36,7 +38,10 @@
   let relayText = $state("");
   let mediaServer = $state("");
 
-  type AddMode = "bluesky" | "nostr";
+  let mastodonInstance = $state("");
+  let mastodonError = $state("");
+
+  type AddMode = "bluesky" | "nostr" | "mastodon";
   let addMode: AddMode = $state("bluesky");
 
   async function loadAccounts() {
@@ -108,6 +113,18 @@
     }
   }
 
+  async function handleMastodonLogin() {
+    if (!mastodonInstance.trim()) return;
+    try {
+      $isLoading = true;
+      mastodonError = "";
+      await startMastodonLogin(mastodonInstance);
+    } catch (error) {
+      mastodonError = error instanceof Error ? error.message : String(error);
+      $isLoading = false;
+    }
+  }
+
   function saveNostrSettings() {
     const relays = relayText
       .split("\n")
@@ -139,7 +156,7 @@
   }
 
   function platformLabel(account: StoredAccount): string {
-    return account.platform === "nostr" ? "Nostr" : "Bluesky";
+    return account.platform === "bluesky" ? "Bluesky" : account.platform === "mastodon" ? "ActivityPub" : labelFor(account.platform);
   }
 
   let hasNostrAccounts = $derived(accounts.some((a) => a.platform === "nostr"));
@@ -161,13 +178,13 @@
           {#if accountAvatars[account.id]}
             <img src={accountAvatars[account.id] ?? ""} alt={account.handle} class="account-avatar-img" />
           {:else}
-            <div class="account-avatar-fallback" class:nostr={account.platform === "nostr"}>
-              {account.platform === "nostr" ? "N" : account.handle.slice(0, 1).toUpperCase()}
+            <div class="account-avatar-fallback" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>
+              {accountInitial(account)}
             </div>
           {/if}
           <div class="existing-account-info">
             <div class="existing-account-handle">
-              <span class="platform-badge" class:nostr={account.platform === "nostr"}>{platformLabel(account)}</span>
+              <span class="platform-badge" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>{platformLabel(account)}</span>
               @{account.handle}
             </div>
             <div class="existing-account-status">{$t("account.saved")}</div>
@@ -195,6 +212,11 @@
       class:active={addMode === "nostr"}
       onclick={() => addMode = "nostr"}
     >Nostr</button>
+    <button
+      class="mode-tab"
+      class:active={addMode === "mastodon"}
+      onclick={() => addMode = "mastodon"}
+    >ActivityPub</button>
   </div>
 
   {#if addMode === "bluesky"}
@@ -230,6 +252,33 @@
             <Icon name="help" size={14} /> {$t("account.whatIsAppPassword")}
           </a>
           <button type="submit" class="btn btn-primary">{$t("common.login")}</button>
+        </div>
+      </form>
+    </div>
+  {:else if addMode === "mastodon"}
+    <div class="card" style="margin-top: 6px">
+      <form onsubmit={(e) => { e.preventDefault(); handleMastodonLogin(); }}>
+        <div class="form-group">
+          <label for="instance">{$t("account.mastodonInstance")}</label>
+          <input
+            class="form-input"
+            id="instance"
+            type="text"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="off"
+            bind:value={mastodonInstance}
+            placeholder="mastodon.social"
+            required
+          />
+          <p class="form-hint">{$t("account.mastodonHint")}</p>
+        </div>
+        {#if mastodonError}
+          <p class="error-msg">{mastodonError}</p>
+        {/if}
+        <div class="login-actions">
+          <span></span>
+          <button type="submit" class="btn btn-primary">{$t("account.mastodonLogin")}</button>
         </div>
       </form>
     </div>

@@ -7,6 +7,16 @@ const PROCESSING_POLL_MS = 1000;
 
 type Nip96Info = {
   api_url: string;
+  download_url?: string;
+  delegated_to_url?: string;
+  content_types?: string[];
+  plans?: Record<string, { max_byte_size?: number } | undefined>;
+};
+
+/** What a successful NIP-96 upload gives back: the URL and the server's NIP-94 tags (x, ox, m, dim, blurhash…) */
+export type Nip96Upload = {
+  url: string;
+  tags: string[][];
 };
 
 type Nip96Response = {
@@ -18,14 +28,42 @@ type Nip96Response = {
   };
 };
 
-async function fetchNip96Info(origin: string): Promise<Nip96Info> {
+const infoCache = new Map<string, Promise<Nip96Info>>();
+
+async function loadNip96Info(origin: string, depth = 0): Promise<Nip96Info> {
   const url = new URL(origin);
   url.pathname = "/.well-known/nostr/nip96.json";
   const response = await fetch(url.toString());
   if (!response.ok) {
     throw new Error(translate("error.nip96.infoFailed", { status: response.status }));
   }
-  return (await response.json()) as Nip96Info;
+  const info = (await response.json()) as Nip96Info;
+  // NIP-96: a server can hand uploads over to another server through delegated_to_url
+  if (!info.api_url && info.delegated_to_url && depth < 2) {
+    return loadNip96Info(info.delegated_to_url, depth + 1);
+  }
+  return info;
+}
+
+export function fetchNip96Info(origin: string): Promise<Nip96Info> {
+  let cached = infoCache.get(origin);
+  if (!cached) {
+    cached = loadNip96Info(origin);
+    cached.catch(() => infoCache.delete(origin));
+    infoCache.set(origin, cached);
+  }
+  return cached;
+}
+
+/** The largest file the server takes on its free plan, if it says so */
+export async function getNip96MaxBytes(origin: string): Promise<number | null> {
+  try {
+    const info = await fetchNip96Info(origin);
+    const size = info.plans?.free?.max_byte_size;
+    return typeof size === "number" && size > 0 ? size : null;
+  } catch {
+    return null;
+  }
 }
 
 function createNip98AuthEvent(
@@ -55,8 +93,9 @@ function findTag(tags: string[][], name: string): string | undefined {
 export async function uploadToNip96(
   file: File,
   secretKey: Uint8Array,
-  serverUrl: string
-): Promise<string> {
+  serverUrl: string,
+  options: { alt?: string } = {}
+): Promise<Nip96Upload> {
   const nip96Info = await fetchNip96Info(serverUrl);
   if (!nip96Info.api_url) {
     throw new Error(translate("error.nip96.apiUrlMissing"));
@@ -66,8 +105,14 @@ export async function uploadToNip96(
   const method = "POST";
   const authToken = createNip98AuthEvent(secretKey, apiUrl, method);
 
+  // NIP-96 form fields. The image is already resized and compressed on the device,
+  // so ask the server to keep it as is (servers may still transform it).
   const form = new FormData();
   form.append("file", file);
+  form.append("size", String(file.size));
+  if (file.type) form.append("content_type", file.type);
+  if (options.alt) form.append("alt", options.alt);
+  form.append("no_transform", "true");
 
   const response = await fetch(apiUrl, {
     method,
@@ -93,17 +138,18 @@ export async function uploadToNip96(
     return await waitForProcessing(data.processing_url, secretKey);
   }
 
-  const url = findTag(data.nip94_event?.tags ?? [], "url");
+  const tags = data.nip94_event?.tags ?? [];
+  const url = findTag(tags, "url");
   if (!url) {
     throw new Error(translate("error.nip96.noUrl"));
   }
-  return url;
+  return { url, tags };
 }
 
 async function waitForProcessing(
   processingUrl: string,
   secretKey: Uint8Array
-): Promise<string> {
+): Promise<Nip96Upload> {
   const startTime = Math.floor(Date.now() / 1000);
 
   while (true) {
@@ -124,11 +170,12 @@ async function waitForProcessing(
     const data = (await res.json()) as Nip96Response;
 
     if (data.status === "success") {
-      const url = findTag(data.nip94_event?.tags ?? [], "url");
+      const tags = data.nip94_event?.tags ?? [];
+      const url = findTag(tags, "url");
       if (!url) {
         throw new Error(translate("error.nip96.noProcessedUrl"));
       }
-      return url;
+      return { url, tags };
     }
 
     if (data.status === "error") {
@@ -146,4 +193,26 @@ async function waitForProcessing(
 
     await new Promise((resolve) => setTimeout(resolve, PROCESSING_POLL_MS));
   }
+}
+
+// NIP-92 imeta tag for an uploaded file: the server's NIP-94 fields (hashes, type, size, blurhash)
+// come first, and what we know locally fills any gaps.
+const IMETA_FIELDS = ["m", "x", "ox", "dim", "blurhash", "thumb", "size"];
+
+export function buildImetaTag(
+  upload: Nip96Upload,
+  local: { type?: string; width?: number; height?: number; alt?: string }
+): string[] {
+  const parts = [`url ${upload.url}`];
+  const seen = new Set<string>();
+  for (const [name, value] of upload.tags) {
+    if (IMETA_FIELDS.includes(name) && value && !seen.has(name)) {
+      parts.push(`${name} ${value}`);
+      seen.add(name);
+    }
+  }
+  if (!seen.has("m") && local.type) parts.push(`m ${local.type}`);
+  if (!seen.has("dim") && local.width && local.height) parts.push(`dim ${local.width}x${local.height}`);
+  if (local.alt) parts.push(`alt ${local.alt}`);
+  return ["imeta", ...parts];
 }

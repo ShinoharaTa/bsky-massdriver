@@ -2,6 +2,7 @@
   import type { MultiPostResult } from "../lib/script/bsky";
   import Icon from "./Icon.svelte";
   import { t } from "../lib/i18n";
+  import { platformLabel } from "../lib/script/accounts";
 
   let {
     results,
@@ -41,7 +42,7 @@
         </span>
         <span class="who">
           <span class="handle">
-            <span class="platform" class:nostr={result.platform === "nostr"}>{result.platform === "nostr" ? "Nostr" : "Bsky"}</span>
+            <span class="platform" class:nostr={result.platform === "nostr"} class:masto={result.platform === "mastodon"}>{platformLabel(result.platform)}</span>
             @{result.handle}
           </span>
           {#if !result.success && result.error}
