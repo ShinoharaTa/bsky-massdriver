@@ -2,10 +2,13 @@
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { completeMastodonLogin } from "../../../lib/script/mastodon";
+  import { ACTIVITYPUB_TAB, getStoredAccounts } from "../../../lib/script/accounts";
+  import { describeError } from "../../../lib/script/errors";
   import { setMessage } from "../../../stores/MassDriver";
   import { t } from "../../../lib/i18n";
 
   let error = $state("");
+  let retryHref = $state("/account");
 
   onMount(async () => {
     const params = new URLSearchParams(location.search);
@@ -14,9 +17,12 @@
     try {
       await completeMastodonLogin(params);
       setMessage($t("account.mastodonAdded"), "success");
-      await goto("/account", { replaceState: true });
+      // The first account goes straight to the compose screen, like the other services do
+      await goto(getStoredAccounts().length > 1 ? "/account" : "/", { replaceState: true });
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      // Without any account, /account only leads to /login
+      retryHref = `${getStoredAccounts().length > 0 ? "/account" : "/login"}?tab=${ACTIVITYPUB_TAB}`;
+      error = describeError(err);
     }
   });
 </script>
@@ -24,7 +30,7 @@
 <section class="card callback">
   {#if error}
     <p class="error">{error}</p>
-    <a href="/account" class="btn btn-outline">{$t("nav.account")}</a>
+    <a href={retryHref} class="btn btn-outline">{$t("error.mastodon.retryLogin")}</a>
   {:else}
     <p role="status">{$t("account.mastodonCompleting")}</p>
   {/if}
@@ -41,5 +47,6 @@
   .error {
     margin: 0;
     color: var(--danger);
+    overflow-wrap: anywhere;
   }
 </style>

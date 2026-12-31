@@ -60,6 +60,7 @@
     background: var(--panel);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-lg);
+    width: max-content;
     max-width: min(90vw, 420px);
     animation: toast-in 0.2s ease-out;
     pointer-events: auto;
@@ -75,6 +76,8 @@
     font-size: var(--font-sm);
     line-height: 1.45;
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .toast-dismiss {

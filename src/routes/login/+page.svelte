@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import Icon from "../../components/Icon.svelte";
+  import MastodonLoginForm from "../../components/MastodonLoginForm.svelte";
   import {
     getProfileForAccount,
     getStoredAccounts,
@@ -9,7 +10,14 @@
     removeStoredAccount,
     type StoredAccount,
   } from "../../lib/script/bsky";
-  import { addAccount, type NostrStoredAccount } from "../../lib/script/accounts";
+  import {
+    accountInitial,
+    ACTIVITYPUB_TAB,
+    addAccount,
+    platformName,
+    type NostrStoredAccount,
+  } from "../../lib/script/accounts";
+  import { describeError } from "../../lib/script/errors";
   import { deriveNostrKeys } from "../../lib/script/nostr";
   import { isLoading } from "../../stores/MassDriver";
   import { t } from "../../lib/i18n";
@@ -23,10 +31,11 @@
   let nostrNsec = "";
   let nostrError = "";
 
-  type LoginMode = "bluesky" | "nostr";
+  type LoginMode = "bluesky" | "nostr" | "mastodon";
   let loginMode: LoginMode = "bluesky";
 
   onMount(async () => {
+    if (new URLSearchParams(location.search).get("tab") === ACTIVITYPUB_TAB) loginMode = "mastodon";
     await loadAccounts();
   });
 
@@ -34,7 +43,7 @@
     accounts = getStoredAccounts();
     const entries = await Promise.all(
       accounts
-        .filter((a) => a.platform === "bluesky")
+        .filter((a) => a.platform !== "nostr")
         .map(async (account) => {
           const profile = await getProfileForAccount(account.id);
           return [account.id, profile?.avatar ?? null] as const;
@@ -50,9 +59,9 @@
       await login(username, password);
       $isLoading = false;
       goto("/");
-    } catch (error: any) {
+    } catch (error) {
       $isLoading = false;
-      errorMessage = String(error);
+      errorMessage = describeError(error);
     }
   }
 
@@ -77,18 +86,14 @@
 
       addAccount(newAccount);
       goto("/");
-    } catch (error: any) {
-      nostrError = String(error);
+    } catch (error) {
+      nostrError = describeError(error);
     }
   }
 
   async function deleteAccount(accountId: string) {
     removeStoredAccount(accountId);
     await loadAccounts();
-  }
-
-  function platformLabel(account: StoredAccount): string {
-    return account.platform === "nostr" ? "Nostr" : "Bluesky";
   }
 </script>
 
@@ -108,16 +113,16 @@
       {#each accounts as account (account.id)}
         <div class="saved-item">
           <a href="/" class="saved-meta">
-            <div class="saved-avatar" class:nostr-avatar={account.platform === "nostr"}>
-              {#if account.platform === "bluesky" && accountAvatars[account.id]}
+            <div class="saved-avatar" class:nostr-avatar={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>
+              {#if accountAvatars[account.id]}
                 <img src={accountAvatars[account.id] ?? ""} alt={account.handle} class="saved-avatar-image" />
               {:else}
-                <span>{account.platform === "nostr" ? "N" : account.handle.slice(0, 1).toUpperCase()}</span>
+                <span>{accountInitial(account)}</span>
               {/if}
             </div>
             <div class="saved-copy">
               <div class="saved-handle">
-                <span class="platform-tag" class:nostr={account.platform === "nostr"}>{platformLabel(account)}</span>
+                <span class="platform-tag" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>{platformName(account.platform)}</span>
                 @{account.handle}
               </div>
               <div class="saved-status">{$t("login.loggedIn")}</div>
@@ -140,6 +145,7 @@
     <div class="mode-tabs">
       <button class="mode-tab" class:active={loginMode === "bluesky"} onclick={() => loginMode = "bluesky"}>Bluesky</button>
       <button class="mode-tab" class:active={loginMode === "nostr"} onclick={() => loginMode = "nostr"}>Nostr</button>
+      <button class="mode-tab" class:active={loginMode === "mastodon"} onclick={() => loginMode = "mastodon"}>ActivityPub</button>
     </div>
 
     {#if loginMode === "bluesky"}
@@ -181,6 +187,8 @@
           <button type="submit" class="btn btn-primary">{$t("common.login")}</button>
         </div>
       </form>
+    {:else if loginMode === "mastodon"}
+      <div class="mastodon-form"><MastodonLoginForm /></div>
     {:else}
       <form onsubmit={(e) => { e.preventDefault(); handleNostrLogin(); }}>
         <div class="form-group">
@@ -383,6 +391,9 @@
     width: 100%;
     text-align: center;
     margin-top: 12px;
+  }
+  .mastodon-form {
+    margin-top: 14px;
   }
   .form-group {
     margin-top: 14px;

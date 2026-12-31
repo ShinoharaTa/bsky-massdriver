@@ -18,7 +18,7 @@
   const editing = $derived(editingIndex >= 0 ? attachments[editingIndex] : null);
 </script>
 
-<div class="grid" style="--cols: {Math.min(attachments.length, 4)}">
+<div class="grid" style="--cols: {Math.min(attachments.length, 4)}; --cols-narrow: {Math.min(attachments.length, 3)}">
   {#each attachments as attachment, index (attachment.id)}
     <div class="tile" class:error={attachment.status === "error"} class:single={attachments.length === 1}>
       <img src={attachment.previewUrl} alt={attachment.alt || attachment.originalFile.name} />
@@ -86,6 +86,12 @@
     display: grid;
     grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
     gap: 8px;
+  }
+  /* Four in a row leave no room for both buttons on a phone */
+  @media (max-width: 479px) {
+    .grid {
+      grid-template-columns: repeat(var(--cols-narrow), minmax(0, 1fr));
+    }
   }
   .tile {
     position: relative;

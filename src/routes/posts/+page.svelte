@@ -8,6 +8,7 @@
     getManagedPostsForAccounts,
     getStoredAccounts,
     hasSession,
+    isBlueskyAccount,
     type AccountRequestError,
     type ManagedPost,
     type StoredAccount,
@@ -35,7 +36,8 @@
   }
 
   function loadAccounts() {
-    accounts = getStoredAccounts();
+    // Listing and deleting posts works for Bluesky only, so other accounts are not offered here
+    accounts = getStoredAccounts().filter(isBlueskyAccount);
     const persisted = JSON.parse(localStorage.getItem("posts.selectedAccounts") ?? "[]") as string[];
     const valid = persisted.filter((id) => accounts.some((account) => account.id === id));
     selectedAccountIds = valid.length > 0 ? valid : accounts.map((account) => account.id);
@@ -114,12 +116,14 @@
     <h2>{$t("nav.postsManage")}</h2>
   </section>
 
-  <AccountFilterBar
-    {accounts}
-    {selectedAccountIds}
-    toggleAccount={toggleAccount}
-    label={$t("posts.accountLabel")}
-  />
+  {#if accounts.length > 0}
+    <AccountFilterBar
+      {accounts}
+      {selectedAccountIds}
+      toggleAccount={toggleAccount}
+      label={$t("posts.accountLabel")}
+    />
+  {/if}
 
   {#if errors.length > 0}
     <section class="card error-panel">
@@ -138,8 +142,13 @@
     </section>
   {:else}
     <section class="card empty-state">
-      <h3>{$t("posts.emptyTitle")}</h3>
-      <p>{$t("posts.emptyBody")}</p>
+      {#if accounts.length > 0}
+        <h3>{$t("posts.emptyTitle")}</h3>
+        <p>{$t("posts.emptyBody")}</p>
+      {:else}
+        <h3>{$t("posts.blueskyOnlyTitle")}</h3>
+        <p>{$t("posts.blueskyOnlyBody")}</p>
+      {/if}
     </section>
   {/if}
 
