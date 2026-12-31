@@ -1,5 +1,5 @@
 import { finalizeEvent } from "nostr-tools";
-import { translate } from "../i18n";
+import { translate, type MessageKey } from "../i18n";
 
 const NIP98_AUTH_KIND = 27235;
 const PROCESSING_TIMEOUT_SECONDS = 60;
@@ -28,10 +28,25 @@ type Nip96Response = {
   };
 };
 
+/**
+ * URLs from a media server end up in the signed post and in signed auth events, so take only an absolute
+ * https URL. White space, line breaks and control characters could smuggle in text the user never wrote.
+ */
+export function requireHttpsUrl(value: unknown): string {
+  if (typeof value === "string" && /^https:\/\//i.test(value) && !/[\s\p{C}]/u.test(value)) {
+    try {
+      if (new URL(value).protocol === "https:") return value;
+    } catch {
+      // not a URL
+    }
+  }
+  throw new Error(translate("error.nip96.badUrl"));
+}
+
 const infoCache = new Map<string, Promise<Nip96Info>>();
 
 async function loadNip96Info(origin: string, depth = 0): Promise<Nip96Info> {
-  const url = new URL(origin);
+  const url = new URL(requireHttpsUrl(origin));
   url.pathname = "/.well-known/nostr/nip96.json";
   const response = await fetch(url.toString());
   if (!response.ok) {
@@ -60,7 +75,7 @@ export async function getNip96MaxBytes(origin: string): Promise<number | null> {
   try {
     const info = await fetchNip96Info(origin);
     const size = info.plans?.free?.max_byte_size;
-    return typeof size === "number" && size > 0 ? size : null;
+    return typeof size === "number" && Number.isSafeInteger(size) && size > 0 ? size : null;
   } catch {
     return null;
   }
@@ -86,8 +101,12 @@ function createNip98AuthEvent(
   return btoa(JSON.stringify(event));
 }
 
-function findTag(tags: string[][], name: string): string | undefined {
-  return tags.find((t) => t[0] === name)?.[1];
+function readUpload(data: Nip96Response, missing: MessageKey): Nip96Upload {
+  const raw = data.nip94_event?.tags;
+  const tags = Array.isArray(raw) ? raw.filter((tag) => Array.isArray(tag)) : [];
+  const url = tags.find((tag) => tag[0] === "url")?.[1];
+  if (!url) throw new Error(translate(missing));
+  return { url: requireHttpsUrl(url), tags };
 }
 
 export async function uploadToNip96(
@@ -101,7 +120,7 @@ export async function uploadToNip96(
     throw new Error(translate("error.nip96.apiUrlMissing"));
   }
 
-  const apiUrl = nip96Info.api_url;
+  const apiUrl = requireHttpsUrl(nip96Info.api_url);
   const method = "POST";
   const authToken = createNip98AuthEvent(secretKey, apiUrl, method);
 
@@ -135,15 +154,10 @@ export async function uploadToNip96(
   const data = (await response.json()) as Nip96Response;
 
   if (data.processing_url) {
-    return await waitForProcessing(data.processing_url, secretKey);
+    return await waitForProcessing(requireHttpsUrl(data.processing_url), secretKey);
   }
 
-  const tags = data.nip94_event?.tags ?? [];
-  const url = findTag(tags, "url");
-  if (!url) {
-    throw new Error(translate("error.nip96.noUrl"));
-  }
-  return { url, tags };
+  return readUpload(data, "error.nip96.noUrl");
 }
 
 async function waitForProcessing(
@@ -170,12 +184,7 @@ async function waitForProcessing(
     const data = (await res.json()) as Nip96Response;
 
     if (data.status === "success") {
-      const tags = data.nip94_event?.tags ?? [];
-      const url = findTag(tags, "url");
-      if (!url) {
-        throw new Error(translate("error.nip96.noProcessedUrl"));
-      }
-      return { url, tags };
+      return readUpload(data, "error.nip96.noProcessedUrl");
     }
 
     if (data.status === "error") {
@@ -199,6 +208,16 @@ async function waitForProcessing(
 // come first, and what we know locally fills any gaps.
 const IMETA_FIELDS = ["m", "x", "ox", "dim", "blurhash", "thumb", "size"];
 
+function isPlainValue(name: string, value: unknown): value is string {
+  if (typeof value !== "string" || !value || /\p{C}/u.test(value)) return false;
+  if (name !== "thumb") return true;
+  try {
+    return requireHttpsUrl(value) === value;
+  } catch {
+    return false;
+  }
+}
+
 export function buildImetaTag(
   upload: Nip96Upload,
   local: { type?: string; width?: number; height?: number; alt?: string }
@@ -206,7 +225,7 @@ export function buildImetaTag(
   const parts = [`url ${upload.url}`];
   const seen = new Set<string>();
   for (const [name, value] of upload.tags) {
-    if (IMETA_FIELDS.includes(name) && value && !seen.has(name)) {
+    if (IMETA_FIELDS.includes(name) && isPlainValue(name, value) && !seen.has(name)) {
       parts.push(`${name} ${value}`);
       seen.add(name);
     }

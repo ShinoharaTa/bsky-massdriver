@@ -1,37 +1,59 @@
 <script lang="ts">
   import { countGraphemes } from "../lib/compose/text";
   import { t } from "../lib/i18n";
+  import type { ThreadPlan } from "../lib/compose/thread";
   import Icon from "./Icon.svelte";
 
-  let { items, extraImagePosts = 0 }: { items: string[]; extraImagePosts?: number } = $props();
-  const total = $derived(items.length + Math.max(0, extraImagePosts));
+  let {
+    plans,
+    named = false,
+    manualBreaks = true,
+  }: {
+    /** The targets whose post becomes a thread */
+    plans: ThreadPlan[];
+    /** Say which target each count is for (when other targets differ) */
+    named?: boolean;
+    /** Whether "---" lines split the text for any of the targets */
+    manualBreaks?: boolean;
+  } = $props();
   let open = $state(false);
+
+  const summary = $derived(
+    named
+      ? $t("thread.summaryPer", {
+          targets: plans
+            .map((plan) => $t("thread.targetCount", { name: plan.name, count: plan.items.length }))
+            .join($t("compose.listSeparator")),
+        })
+      : $t("thread.summary", { count: plans[0]?.items.length ?? 0 })
+  );
 </script>
 
 <div class="thread">
   <button type="button" class="summary" aria-expanded={open} onclick={() => (open = !open)}>
     <Icon name="list" size={16} />
-    <span class="label">{$t("thread.summary", { count: total })}</span>
+    <span class="label">{summary}</span>
     <span class="toggle">{open ? $t("thread.hide") : $t("thread.show")}</span>
   </button>
   {#if open}
-    <ol class="items">
-      {#each items as item, index (index)}
-        <li>
-          <span class="no">{index + 1}/{total}</span>
-          <span class="body">{item}</span>
-          <span class="count">{countGraphemes(item)}</span>
-        </li>
-      {/each}
-      {#each [...Array(Math.max(0, extraImagePosts)).keys()] as extra (extra)}
-        <li>
-          <span class="no">{items.length + extra + 1}/{total}</span>
-          <span class="body muted">{$t("thread.imagesOnly")}</span>
-        </li>
-      {/each}
-    </ol>
+    {#each plans as plan (plan.name)}
+      {#if named}<p class="target">{plan.name}</p>{/if}
+      <ol class="items">
+        {#each plan.items as item, index (index)}
+          <li>
+            <span class="no">{index + 1}/{plan.items.length}</span>
+            {#if item}
+              <span class="body">{item}</span>
+              <span class="count">{countGraphemes(item)}</span>
+            {:else}
+              <span class="body muted">{$t("thread.imagesOnly")}</span>
+            {/if}
+          </li>
+        {/each}
+      </ol>
+    {/each}
   {/if}
-  <p class="hint">{$t("thread.hint")}</p>
+  {#if manualBreaks}<p class="hint">{$t("thread.hint")}</p>{/if}
 </div>
 
 <style>
@@ -59,8 +81,17 @@
   }
   .label {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .target {
+    margin: 6px 0 0;
+    font-size: var(--font-2xs);
+    font-weight: 700;
+    color: var(--muted);
   }
   .toggle {
+    flex-shrink: 0;
     font-weight: 400;
     font-size: var(--font-2xs);
   }

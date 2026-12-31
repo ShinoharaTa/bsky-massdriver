@@ -3,7 +3,7 @@
   import { page } from "$app/state";
   import { goto, afterNavigate } from "$app/navigation";
   import { v4 as uuidv4 } from "uuid";
-  import { preprocessImage, type ImagePreprocessConfig } from "../lib/script/image";
+  import { BLUESKY_IMAGE_CONFIG, preprocessImage, type ImagePreprocessConfig } from "../lib/script/image";
   import {
     clearPendingShare,
     composeShareText,
@@ -23,6 +23,14 @@
     type PostLinkCardInput,
     type StoredAccount,
   } from "../lib/script/bsky";
+  import { isMastodonAccount, platformName } from "../lib/script/accounts";
+  import { describeError } from "../lib/script/errors";
+  import {
+    DEFAULT_MASTODON_LIMITS,
+    getMastodonLimits,
+    planMastodonThread,
+    type MastodonLimits,
+  } from "../lib/script/mastodon";
   import { publishToAccounts, extractHashtags } from "../lib/script/posting";
   import {
     BSKY_MAX_GRAPHEMES,
@@ -34,7 +42,7 @@
     removeUrlFromText,
     trimPostContent,
   } from "../lib/compose/text";
-  import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
+  import { joinForSinglePost, padForImages, splitIntoThread, type ThreadPlan } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
   import { MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
   import { isLoading, urlQuery, setMessage } from "../stores/MassDriver";
@@ -115,12 +123,72 @@
   // What Bluesky gets: the quoted URL leaves the text, and anything over 300 becomes a thread
   const blueskyText = $derived(quoteTarget && firstUrl ? removeUrlFromText(postText, firstUrl) : postText);
   const threadItems = $derived(hasBlueskyTarget ? splitIntoThread(blueskyText) : [postText]);
-  // Images past the per-post limit continue in extra thread items on Bluesky
-  const blueskyPostCount = $derived(
-    Math.max(threadItems.length, Math.ceil(readyAttachments.length / BSKY_IMAGES_PER_POST))
+  const fullText = $derived(joinForSinglePost(postText));
+
+  // Each Mastodon server has its own limits; until they arrive, Mastodon's defaults stand in
+  let mastodonLimits: Record<string, MastodonLimits> = $state({});
+  const mastodonInstances = $derived([
+    ...new Set(
+      accounts
+        .filter(isMastodonAccount)
+        .filter((a) => selectedAccountIds.includes(a.id))
+        .map((a) => a.instance)
+    ),
+  ]);
+  $effect(() => {
+    for (const instance of mastodonInstances) {
+      void getMastodonLimits(instance).then((limits) => (mastodonLimits[instance] = limits));
+    }
+  });
+  const mastodonTargets = $derived(
+    mastodonInstances.map((instance) => ({ instance, limits: mastodonLimits[instance] ?? DEFAULT_MASTODON_LIMITS }))
   );
-  const isThread = $derived(hasBlueskyTarget && blueskyPostCount > 1);
-  const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
+
+  // How each selected service would post this, by its own limits. Nostr always takes one note.
+  const threadPlans = $derived.by((): ThreadPlan[] => {
+    const plans: ThreadPlan[] = [];
+    if (hasBlueskyTarget) {
+      plans.push({
+        name: platformName("bluesky"),
+        items: padForImages(threadItems, readyAttachments.length, BSKY_IMAGES_PER_POST),
+        imagesPerPost: BSKY_IMAGES_PER_POST,
+      });
+    }
+    const servers = mastodonTargets.map(({ instance, limits }) => ({
+      host: new URL(instance).host,
+      items: planMastodonThread(fullText, readyAttachments.length, limits),
+      imagesPerPost: limits.maxMediaAttachments,
+    }));
+    const signature = (s: (typeof servers)[number]) => `${s.items.length}:${s.imagesPerPost}`;
+    // One line for all servers, unless they split differently
+    const same = servers.every((s) => signature(s) === signature(servers[0]));
+    for (const { host, items, imagesPerPost } of same ? servers.slice(0, 1) : servers) {
+      plans.push({ name: same ? platformName("mastodon") : host, items, imagesPerPost });
+    }
+    return plans;
+  });
+  const splitPlans = $derived(threadPlans.filter((plan) => plan.items.length > 1));
+  const isThread = $derived(splitPlans.length > 0);
+  const hasSeveralPlatforms = $derived(
+    new Set(accounts.filter((a) => selectedAccountIds.includes(a.id)).map((a) => a.platform)).size > 1 ||
+      threadPlans.length > 1
+  );
+  const threadBadge = $derived([...new Set(splitPlans.map((plan) => plan.items.length))].join(" / "));
+  const imageLimitNote = $derived(
+    splitPlans
+      .filter((plan) => readyAttachments.length > plan.imagesPerPost)
+      .map((plan) => $t("compose.imagesPerPost", { name: plan.name, count: plan.imagesPerPost }))
+      .join($t("compose.listSeparator"))
+  );
+
+  // The counter follows Bluesky; without it, the strictest of the selected Mastodon servers
+  const counter = $derived.by(() => {
+    const strictest = mastodonTargets.map((s) => s.limits).sort((a, b) => a.maxCharacters - b.maxCharacters)[0];
+    if (!hasBlueskyTarget && !strictest) return null;
+    const max = hasBlueskyTarget ? BSKY_MAX_GRAPHEMES : strictest.maxCharacters;
+    const items = hasBlueskyTarget ? threadItems : splitIntoThread(fullText, max);
+    return { count: countGraphemes(items[items.length - 1] ?? ""), max };
+  });
   const canPost = $derived(
     !isSubmitting &&
       selectedAccountIds.length > 0 &&
@@ -396,8 +464,26 @@
   // Posting
   // ---------------------------------------------------------------------------
 
-  async function submitForm(targetIds: string[] = selectedAccountIds) {
+  // The content of the last attempt. Posting it again must not reach accounts that already have it.
+  let lastSubmission = "";
+
+  function submissionKey() {
+    return JSON.stringify([postText, readyAttachments.map((item) => item.id)]);
+  }
+
+  async function submitForm(retryIds?: string[]) {
     if (isSubmitting) return;
+    const hasFailures = lastPostResults.some((r) => !r.success);
+    const isRetry = retryIds !== undefined || (hasFailures && submissionKey() === lastSubmission);
+    let targetIds = retryIds ?? selectedAccountIds;
+    if (isRetry && targetIds.length > 0) {
+      const done = new Set(lastPostResults.filter((r) => r.success).map((r) => r.accountId));
+      targetIds = targetIds.filter((id) => !done.has(id));
+      if (!targetIds.length) {
+        setMessage($t("compose.alreadyPosted"), "warning");
+        return;
+      }
+    }
     if (!postText.length && readyAttachments.length === 0) return;
     if (!targetIds.length) {
       setMessage($t("compose.selectAccount"), "warning");
@@ -416,25 +502,21 @@
     $isLoading = true;
     try {
       const hashtags = extractHashtags(postText);
-      const images = readyAttachments.flatMap((item): PostImageInput[] =>
-        item.processedFile && item.width !== null && item.height !== null
-          ? [{ file: item.processedFile, width: item.width, height: item.height, alt: item.alt || "" }]
-          : []
-      );
       const card = await buildLinkCardInput();
       const results = await publishToAccounts(
         {
           items: threadItems,
-          fullText: joinForSinglePost(postText),
-          images,
-          imagesFor: (config) => imagesForPlatform(config),
+          fullText,
+          imagesFor: readyAttachments.length > 0 ? imagesForPlatform : undefined,
           linkCard: card,
           quote: quoteTarget,
         },
-        targetIds
+        targetIds,
+        isRetry ? Object.fromEntries(lastPostResults.map((r) => [r.accountId, r.resume])) : {}
       );
+      lastSubmission = submissionKey();
       // On a retry, keep the earlier successes on screen and replace only the retried rows
-      lastPostResults = mergeResults(lastPostResults, results, targetIds);
+      lastPostResults = isRetry ? mergeResults(lastPostResults, results) : results;
       saveHashtagHistory(hashtags);
 
       const successCount = results.filter((item) => item.success).length;
@@ -461,7 +543,7 @@
         setMessage($t("compose.postFailed", { reason }), "error");
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : $t("common.unknownError");
+      const reason = describeError(err);
       setMessage($t("compose.postFailed", { reason }), "error");
     } finally {
       isSubmitting = false;
@@ -469,10 +551,9 @@
     }
   }
 
-  function mergeResults(previous: MultiPostResult[], next: MultiPostResult[], targetIds: string[]) {
-    const isRetry = previous.some((r) => !r.success && targetIds.includes(r.accountId));
-    if (!isRetry) return next;
-    return previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r);
+  function mergeResults(previous: MultiPostResult[], next: MultiPostResult[]) {
+    const added = next.filter((n) => !previous.some((r) => r.accountId === n.accountId));
+    return [...previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r), ...added];
   }
 
   function retryFailed(accountIds: string[]) {
@@ -665,7 +746,8 @@
           if (!result.ok) {
             return {
               ...item,
-              status: "error" as const,
+              // Not fitting Bluesky's limits is no reason to keep the image from the other services
+              status: result.unusable ? ("error" as const) : ("ready" as const),
               errorMessage: result.error,
               processedSize: result.bytes,
               width: result.width,
@@ -686,37 +768,41 @@
             convertedFrom: result.convertedFrom,
           };
         });
-        if (!result.ok) setMessage(result.error, "error");
+        if (!result.ok && result.unusable) setMessage(result.error, "error");
       })
     );
   }
 
   // The same photos, prepared again from the original for another platform's limits
   // (e.g. sharper WebP for Nostr, larger files for Mastodon). Cached per attachment and settings.
+  // Throws when an image can't be made to fit: another platform's version is never sent in its place.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not UI state
-  const variantCache = new Map<string, Promise<PostImageInput | null>>();
+  const variantCache = new Map<string, Promise<PostImageInput>>();
 
   async function imagesForPlatform(config: ImagePreprocessConfig): Promise<PostImageInput[]> {
     const key = JSON.stringify(config);
-    const prepared = await Promise.all(
-      readyAttachments.map((item) => {
-        const cacheKey = `${item.id}:${key}`;
+    return Promise.all(
+      readyAttachments.map(async (item): Promise<PostImageInput> => {
+        const alt = item.alt || "";
+        const { id, processedFile, width, height } = item;
+        // The preview was made with Bluesky's settings already
+        if (config === BLUESKY_IMAGE_CONFIG && processedFile && width && height) {
+          return { id, file: processedFile, width, height, alt };
+        }
+        const cacheKey = `${id}:${key}`;
         let pending = variantCache.get(cacheKey);
         if (!pending) {
-          pending = preprocessImage(item.originalFile, config).then((result) =>
-            result.ok
-              ? { file: result.file, width: result.width, height: result.height, alt: item.alt || "" }
-              : item.processedFile && item.width && item.height
-                ? { file: item.processedFile, width: item.width, height: item.height, alt: item.alt || "" }
-                : null
-          );
+          pending = preprocessImage(item.originalFile, config).then((result) => {
+            if (!result.ok) throw new Error(result.error);
+            return { id, file: result.file, width: result.width, height: result.height };
+          });
+          pending.catch(() => variantCache.delete(cacheKey));
           variantCache.set(cacheKey, pending);
         }
         // ALT may have changed since the variant was made
-        return pending.then((image): PostImageInput | null => (image ? { ...image, alt: item.alt || "" } : null));
+        return { ...(await pending), alt };
       })
     );
-    return prepared.filter((image): image is PostImageInput => image !== null);
   }
 
   function updateAttachmentAlt(id: string, value: string) {
@@ -805,13 +891,22 @@
       ></textarea>
 
       {#if isThread}
-        <ThreadPreview items={threadItems} extraImagePosts={blueskyPostCount - threadItems.length} />
+        <ThreadPreview plans={splitPlans} named={hasSeveralPlatforms} manualBreaks={hasBlueskyTarget} />
       {/if}
 
       {#if attachments.length > 0}
         <AttachmentGrid {attachments} onRemove={removeAttachment} onAltChange={updateAttachmentAlt} />
-        {#if attachments.length > 4}
-          <p class="composer-note">{$t("compose.imagesSplit")}</p>
+        {#if imageLimitNote}
+          <p class="composer-note">{$t("compose.imagesSplit", { limits: imageLimitNote })}</p>
+        {/if}
+        {#if hasBlueskyTarget}
+          {#each attachments as item, index (item.id)}
+            {#if item.status === "ready" && item.errorMessage}
+              <p class="composer-note warn" role="alert">
+                {$t("compose.blueskyImageFailed", { n: index + 1, reason: item.errorMessage })}
+              </p>
+            {/if}
+          {/each}
         {/if}
       {/if}
       {#if quoteTarget}
@@ -896,10 +991,10 @@
         </div>
       </div>
       {#if isThread}
-        <span class="thread-badge">{$t("thread.badge", { count: blueskyPostCount })}</span>
+        <span class="thread-badge">{$t("thread.badge", { count: threadBadge })}</span>
       {/if}
-      {#if hasBlueskyTarget}
-        <CharRing count={lastItemCount} max={BSKY_MAX_GRAPHEMES} />
+      {#if counter}
+        <CharRing count={counter.count} max={counter.max} />
       {/if}
       <button
         type="button"
@@ -986,6 +1081,9 @@
     font-size: var(--font-2xs);
     color: var(--muted);
   }
+  .composer-note.warn {
+    color: var(--danger);
+  }
   .tags {
     margin-top: auto;
     display: flex;
@@ -1026,6 +1124,7 @@
     min-width: 0;
   }
   .tool {
+    flex-shrink: 0;
     width: 44px;
     height: 44px;
     border-radius: 12px;
@@ -1104,6 +1203,27 @@
   }
   .menu .danger {
     color: var(--danger);
+  }
+
+  /* Keep the buttons at full size on a phone: the composer already says how many posts there will be */
+  @media (max-width: 479px) {
+    .thread-badge {
+      display: none;
+    }
+  }
+  @media (max-width: 359px) {
+    .action-bar {
+      gap: 4px;
+    }
+    .tools {
+      gap: 0;
+    }
+    .post {
+      padding: 0 14px;
+    }
+    .post :global(svg) {
+      display: none;
+    }
   }
 
   @media (max-width: 767px) {

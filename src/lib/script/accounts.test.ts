@@ -22,6 +22,9 @@ import {
   removeStoredAccount,
   isBlueskyAccount,
   isNostrAccount,
+  accountInitial,
+  platformLabel,
+  platformName,
   type StoredAccount,
   type BlueskyStoredAccount,
   type NostrStoredAccount,
@@ -148,5 +151,32 @@ describe("type guards", () => {
   it("isNostrAccount", () => {
     expect(isNostrAccount(nostrAccount)).toBe(true);
     expect(isNostrAccount(blueskyAccount)).toBe(false);
+  });
+});
+
+describe("how accounts are labelled", () => {
+  const mastodonAccount: StoredAccount = {
+    id: "mastodon:example.social:1",
+    handle: "taro@example.social",
+    platform: "mastodon",
+    instance: "https://example.social",
+    accessToken: "t",
+  };
+
+  it("names every service", () => {
+    expect(["bluesky", "nostr", "mastodon"].map((p) => platformName(p as StoredAccount["platform"]))).toEqual([
+      "Bluesky",
+      "Nostr",
+      "ActivityPub",
+    ]);
+    expect(platformLabel("mastodon")).toBe("Masto");
+  });
+
+  it("uses the user's own initial", () => {
+    expect(accountInitial(mastodonAccount)).toBe("T");
+    expect(accountInitial(blueskyAccount)).toBe("A");
+    expect(accountInitial(nostrAccount)).toBe("N");
+    expect(accountInitial({ ...nostrAccount, handle: "はなこ" })).toBe("は");
+    expect(accountInitial({ ...mastodonAccount, handle: "" })).toBe("?");
   });
 });

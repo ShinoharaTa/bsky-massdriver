@@ -6,8 +6,10 @@
 
 import { addAccount, type MastodonStoredAccount } from "./accounts";
 import type { MultiPostResult, PostImageInput } from "./bsky";
-import { splitIntoThread } from "../compose/thread";
+import { itemPrint, resumeIndex, type ThreadProgress } from "../compose/progress";
+import { padForImages, splitIntoThread } from "../compose/thread";
 import { translate } from "../i18n";
+import { describeError, isNetworkError } from "./errors";
 
 const SCOPES = "read:accounts write:statuses write:media";
 const PENDING_KEY = "mastodonOAuthPending";
@@ -77,12 +79,21 @@ function readApps(): Record<string, RegisteredApp> {
   }
 }
 
+/** fetch for the sign-in steps, where "no answer" most often means a mistyped address */
+async function reachInstance(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    throw isNetworkError(error) ? new Error(translate("error.mastodon.unreachable")) : error;
+  }
+}
+
 async function registerApp(instance: string, redirectUri: string): Promise<RegisteredApp> {
   const apps = readApps();
   const known = apps[instance];
   if (known && known.redirectUri === redirectUri) return known;
 
-  const response = await fetch(`${instance}/api/v1/apps`, {
+  const response = await reachInstance(`${instance}/api/v1/apps`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -92,10 +103,15 @@ async function registerApp(instance: string, redirectUri: string): Promise<Regis
       website: location.origin,
     }),
   });
+  // Servers without this API answer "not found" or with a web page
+  if (response.status === 404 || response.status === 405) {
+    throw new Error(translate("error.mastodon.unsupported"));
+  }
   if (!response.ok) {
     throw new Error(translate("error.mastodon.registerFailed", { status: response.status }));
   }
-  const data = (await response.json()) as { client_id: string; client_secret: string };
+  const data = (await response.json().catch(() => null)) as { client_id?: string; client_secret?: string } | null;
+  if (!data?.client_id || !data.client_secret) throw new Error(translate("error.mastodon.unsupported"));
   const app = { clientId: data.client_id, clientSecret: data.client_secret, redirectUri };
   localStorage.setItem(APPS_KEY, JSON.stringify({ ...apps, [instance]: app }));
   return app;
@@ -123,21 +139,29 @@ export async function startMastodonLogin(instanceInput: string): Promise<void> {
   location.assign(url.toString());
 }
 
+function readPending(): PendingLogin | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? "null") as PendingLogin | null;
+  } catch {
+    return null;
+  }
+}
+
 /** Step 2: on the callback page, trades the code for a token and saves the account. */
 export async function completeMastodonLogin(params: URLSearchParams): Promise<MastodonStoredAccount> {
-  const raw = sessionStorage.getItem(PENDING_KEY);
+  const pending = readPending();
   sessionStorage.removeItem(PENDING_KEY);
-  if (!raw) throw new Error(translate("error.mastodon.noPending"));
-  const pending = JSON.parse(raw) as PendingLogin;
+  if (!pending) throw new Error(translate("error.mastodon.noPending"));
 
   const error = params.get("error");
-  if (error) throw new Error(params.get("error_description") ?? error);
+  if (error === "access_denied") throw new Error(translate("error.mastodon.denied"));
+  if (error) throw new Error(translate("error.mastodon.tokenFailed", { status: error }));
   const code = params.get("code");
   if (!code || params.get("state") !== pending.state) {
     throw new Error(translate("error.mastodon.stateMismatch"));
   }
 
-  const tokenResponse = await fetch(`${pending.instance}/oauth/token`, {
+  const tokenResponse = await reachInstance(`${pending.instance}/oauth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -186,7 +210,10 @@ async function apiFetch<T>(instance: string, accessToken: string, path: string, 
     } catch {
       // keep the raw text
     }
-    throw new Error(`${response.status} ${message || response.statusText}`.trim());
+    if (response.status === 401) throw new Error(translate("error.mastodon.unauthorized"));
+    throw new Error(
+      translate("error.mastodon.requestFailed", { status: response.status, detail: message || response.statusText })
+    );
   }
   return (await response.json()) as T;
 }
@@ -209,8 +236,9 @@ export function parseInstanceLimits(data: unknown): MastodonLimits {
   const config = (data as { configuration?: Record<string, Record<string, unknown>> })?.configuration ?? {};
   const statuses = config.statuses ?? {};
   const media = config.media_attachments ?? {};
+  // Only positive whole numbers: a limit such as 0.5 or 0 would keep the splitting from ever finishing
   const num = (value: unknown, fallback: number) =>
-    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
   return {
     maxCharacters: num(statuses.max_characters, DEFAULT_MASTODON_LIMITS.maxCharacters),
     maxMediaAttachments: num(statuses.max_media_attachments, DEFAULT_MASTODON_LIMITS.maxMediaAttachments),
@@ -245,56 +273,64 @@ async function uploadMedia(account: MastodonStoredAccount, image: PostImageInput
   return media.id;
 }
 
-function chunk<T>(items: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
+/** The posts a text becomes on a server with these limits; images past the per-post limit get posts of their own */
+export function planMastodonThread(text: string, imageCount: number, limits: MastodonLimits): string[] {
+  return padForImages(text ? splitIntoThread(text, limits.maxCharacters) : [], imageCount, limits.maxMediaAttachments);
 }
 
 /**
  * Posts to a Mastodon-API account. Text longer than the instance allows becomes a thread,
  * and images beyond the per-post limit continue in the following thread items.
+ *
+ * `visibility` is left out on purpose: the server then applies the default the user chose in their own
+ * account settings (e.g. followers only), instead of this app making the post public.
+ *
+ * With `resume` (from an earlier failed result), only the items after the last posted one are sent.
  */
 export async function postToMastodon(
   account: MastodonStoredAccount,
   text: string,
-  images: PostImageInput[] = []
+  images: PostImageInput[] = [],
+  resume?: ThreadProgress
 ): Promise<MultiPostResult> {
-  let firstUrl: string | undefined;
-  let posted = 0;
+  const progress: ThreadProgress = { ...resume, posted: [...(resume?.posted ?? [])] };
   let total = 1;
   try {
     const limits = await getMastodonLimits(account.instance);
-    const items = text ? splitIntoThread(text, limits.maxCharacters) : [];
-    const mediaGroups = chunk(images, limits.maxMediaAttachments);
-    while (items.length < Math.max(1, mediaGroups.length)) items.push("");
+    const items = planMastodonThread(text, images.length, limits);
+    const imagesOf = (index: number) =>
+      images.slice(index * limits.maxMediaAttachments, (index + 1) * limits.maxMediaAttachments);
+    const prints = items.map((item, index) => itemPrint(item, imagesOf(index)));
     total = items.length;
 
-    const nonce = crypto.randomUUID();
-    let parentId: string | undefined;
-    for (const [index, itemText] of items.entries()) {
-      const mediaIds = await Promise.all((mediaGroups[index] ?? []).map((image) => uploadMedia(account, image)));
+    for (let index = resumeIndex(resume, prints); index < items.length; index++) {
+      const print = prints[index];
+      const key = progress.pending?.print === print ? progress.pending.key : crypto.randomUUID();
+      progress.pending = { print, key };
+      const mediaIds = await Promise.all(imagesOf(index).map((image) => uploadMedia(account, image)));
       const status = await apiFetch<{ id: string; url: string }>(account.instance, account.accessToken, "/api/v1/statuses", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           // The server ignores a repeat of the same request, so a flaky connection can't post an item twice
-          "Idempotency-Key": `${nonce}:${index}`,
+          "Idempotency-Key": key,
         },
         body: JSON.stringify({
-          status: itemText,
+          status: items[index],
           media_ids: mediaIds,
-          in_reply_to_id: parentId,
-          visibility: "public",
+          in_reply_to_id: progress.last?.id,
         }),
       });
-      firstUrl ??= status.url;
-      parentId = status.id;
-      posted++;
+      progress.root ??= { id: status.id };
+      progress.url ??= status.url;
+      progress.last = { id: status.id };
+      progress.posted.push(print);
+      progress.pending = undefined;
     }
-    return { accountId: account.id, handle: account.handle, platform: "mastodon", success: true, postUrl: firstUrl };
+    return { accountId: account.id, handle: account.handle, platform: "mastodon", success: true, postUrl: progress.url };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = describeError(error);
+    const posted = progress.posted.length;
     return {
       accountId: account.id,
       handle: account.handle,
@@ -304,7 +340,8 @@ export async function postToMastodon(
         posted > 0 && posted < total
           ? translate("error.thread.partial", { posted, total, reason: message })
           : message,
-      postUrl: firstUrl,
+      postUrl: progress.url,
+      resume: progress,
     };
   }
 }

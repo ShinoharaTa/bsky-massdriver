@@ -5,6 +5,9 @@ import {
   isMastodonAccount,
   type StoredAccount,
 } from "./accounts";
+import type { ThreadProgress } from "../compose/progress";
+import { translate } from "../i18n";
+import { describeError } from "./errors";
 import {
   postToBluesky,
   type MultiPostResult,
@@ -15,7 +18,7 @@ import {
 import { getNostrMediaServer, postToNostr } from "./nostr";
 import { getMastodonLimits, postToMastodon } from "./mastodon";
 import { getNip96MaxBytes } from "./nip96";
-import { mastodonImageConfig, nostrImageConfig, type ImagePreprocessConfig } from "./image";
+import { BLUESKY_IMAGE_CONFIG, mastodonImageConfig, nostrImageConfig, type ImagePreprocessConfig } from "./image";
 
 export type { MultiPostResult, PostImageInput, PostLinkCardInput, QuoteTarget };
 
@@ -35,11 +38,9 @@ export type PostContent = {
   items: string[];
   /** The whole text as one post, for Nostr and Mastodon (which split by their own limits) */
   fullText: string;
-  /** Images prepared for Bluesky */
-  images?: PostImageInput[];
   /**
-   * Prepares the same images for another platform's limits (size, format, pixel count).
-   * Without it, the Bluesky images are sent everywhere.
+   * Prepares the attached images for one platform's limits (size, format, pixel count), and throws when
+   * one of them can't be made to fit. Each target asks for its own, so a failure stays with that target.
    */
   imagesFor?: (config: ImagePreprocessConfig) => Promise<PostImageInput[]>;
   linkCard?: PostLinkCardInput | null;
@@ -48,31 +49,49 @@ export type PostContent = {
 
 export async function publishToAccounts(
   content: PostContent,
-  accountIds: string[]
+  accountIds: string[],
+  /** Per account, how far an earlier attempt at this content got (MultiPostResult.resume) */
+  resume: Record<string, ThreadProgress | undefined> = {}
 ): Promise<MultiPostResult[]> {
   const allAccounts = readAccounts();
   const targets = allAccounts.filter((a) => accountIds.includes(a.id));
 
-  return Promise.all(targets.map((account) => publishToSingleAccount(account, content)));
+  return Promise.all(targets.map((account) => publishToSingleAccount(account, content, resume[account.id])));
 }
 
-async function imagesForConfig(content: PostContent, config: () => Promise<ImagePreprocessConfig>) {
-  const images = content.images ?? [];
-  if (!images.length || !content.imagesFor) return images;
-  return content.imagesFor(await config());
+async function imagesForConfig(
+  content: PostContent,
+  loadConfig: () => ImagePreprocessConfig | Promise<ImagePreprocessConfig>
+): Promise<PostImageInput[]> {
+  if (!content.imagesFor) return [];
+  const config = await loadConfig();
+  const images = await content.imagesFor(config);
+  const tooLarge = images.find((image) => image.file.size > config.maxBytes);
+  if (tooLarge) {
+    throw new Error(
+      translate("error.image.tooLargeAfterPreprocess", {
+        name: tooLarge.file.name,
+        size: Math.round(tooLarge.file.size / 1024),
+      })
+    );
+  }
+  return images;
 }
 
 async function publishToSingleAccount(
   account: StoredAccount,
-  content: PostContent
+  content: PostContent,
+  resume?: ThreadProgress
 ): Promise<MultiPostResult> {
   try {
     if (isBlueskyAccount(account)) {
       const [first = "", ...rest] = content.items;
-      return await postToBluesky(account, first, content.images ?? [], {
+      const images = await imagesForConfig(content, () => BLUESKY_IMAGE_CONFIG);
+      return await postToBluesky(account, first, images, {
         continuation: rest,
         linkCard: content.linkCard ?? null,
         quote: content.quote ?? null,
+        resume,
       });
     }
     if (isNostrAccount(account)) {
@@ -85,7 +104,7 @@ async function publishToSingleAccount(
       const images = await imagesForConfig(content, async () =>
         mastodonImageConfig(await getMastodonLimits(account.instance))
       );
-      return await postToMastodon(account, content.fullText, images);
+      return await postToMastodon(account, content.fullText, images, resume);
     }
   } catch (error) {
     return {
@@ -93,7 +112,10 @@ async function publishToSingleAccount(
       handle: account.handle,
       platform: account.platform,
       success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
+      error: describeError(error),
+      // Nothing was sent this time, so an earlier attempt's progress still holds
+      postUrl: resume?.url,
+      resume,
     };
   }
   return {
@@ -101,6 +123,6 @@ async function publishToSingleAccount(
     handle: (account as StoredAccount).handle,
     platform: (account as StoredAccount).platform,
     success: false,
-    error: "Unknown platform",
+    error: translate("common.unknownError"),
   };
 }

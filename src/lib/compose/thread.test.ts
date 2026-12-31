@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { countGraphemes } from "./text";
-import { hasManualBreak, joinForSinglePost, splitIntoThread } from "./thread";
+import { hasManualBreak, joinForSinglePost, padForImages, splitIntoThread } from "./thread";
+
+describe("limits that come from a server", () => {
+  it.each([0.5, 0, -1, NaN, Infinity])("ignores a limit of %s instead of looping forever", (max) => {
+    expect(splitIntoThread("hello", max)).toEqual(["hello"]);
+  });
+
+  it("rounds a fractional limit down", () => {
+    expect(splitIntoThread("aaaa", 2.9)).toEqual(["aa", "aa"]);
+  });
+
+  it("adds items for the images past the per-post limit", () => {
+    expect(padForImages(["a"], 6, 4)).toEqual(["a", ""]);
+    expect(padForImages(["a", "b"], 6, 4)).toEqual(["a", "b"]);
+    expect(padForImages([], 0, 4)).toEqual([""]);
+    expect(padForImages(["a"], 2, 0.5)).toEqual(["a", ""]);
+  });
+});
 
 describe("splitIntoThread", () => {
   it("keeps a short post as one item", () => {

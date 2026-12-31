@@ -5,7 +5,10 @@ import { AtpAgent, RichText, lexicons } from "@atproto/api";
 import type { AtpPersistSessionHandler, AtpSessionData, BlobRef } from "@atproto/api";
 import { bskyPostUrl } from "../compose/text";
 import { setMessage } from "../../stores/MassDriver";
+import { itemPrint, resumeIndex, type PostedRef, type ThreadProgress } from "../compose/progress";
+import { padForImages } from "../compose/thread";
 import { translate } from "../i18n";
+import { describeError } from "./errors";
 import {
   readAccounts,
   writeAccounts,
@@ -48,6 +51,8 @@ export type MultiPostResult = {
   error?: string;
   /** Web URL of the new post, when it is known */
   postUrl?: string;
+  /** On a failure: how far the thread got. Pass it back when retrying, so nothing is posted twice. */
+  resume?: ThreadProgress;
 };
 
 /** A link card to attach when the post has no images */
@@ -59,6 +64,8 @@ export type PostLinkCardInput = {
 };
 
 export type PostImageInput = {
+  /** Identifies the attachment, whatever format it was converted to */
+  id?: string;
   file: File;
   width: number;
   height: number;
@@ -146,7 +153,7 @@ function toNumberOrZero(value: unknown): number {
 }
 
 function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Unknown error";
+  return describeError(error);
 }
 
 export function createCursorMap(accountIds: string[], existing: TimelineCursorByAccount = {}): TimelineCursorByAccount {
@@ -657,10 +664,16 @@ export type BlueskyPostOptions = {
   continuation?: string[];
   linkCard?: PostLinkCardInput | null;
   quote?: QuoteTarget | null;
+  /** From an earlier failed result: go on after the last posted item */
+  resume?: ThreadProgress;
 };
 
 type StrongRef = { uri: string; cid: string };
 type PostEmbed = NonNullable<Parameters<AtpAgent["post"]>[0]["embed"]>;
+
+function strongRef(ref: PostedRef): StrongRef {
+  return { uri: ref.id, cid: ref.cid ?? "" };
+}
 
 async function resolvePostRef(agent: AtpAgent, target: QuoteTarget): Promise<StrongRef> {
   let did = target.actor;
@@ -755,25 +768,29 @@ export async function postToBluesky(
   imageFiles: PostImageInput[] = [],
   options: BlueskyPostOptions = {}
 ): Promise<MultiPostResult> {
-  const items = [text, ...(options.continuation ?? [])];
-  let root: StrongRef | null = null;
-  let posted = 0;
+  const { resume: earlier } = options;
+  const progress: ThreadProgress = { ...earlier, posted: [...(earlier?.posted ?? [])] };
+  // Up to BSKY_IMAGES_PER_POST images per post: more images continue in the following thread items
+  const items = padForImages([text, ...(options.continuation ?? [])], imageFiles.length, BSKY_IMAGES_PER_POST);
+  const fileGroups = chunkItems(imageFiles, BSKY_IMAGES_PER_POST);
+  const prints = items.map((item, index) => itemPrint(item, fileGroups[index] ?? []));
   try {
+    const start = resumeIndex(earlier, prints);
     const { agent, resume } = createAgentForSession(account);
     await resume();
 
-    // Up to BSKY_IMAGES_PER_POST images per post: more images continue in the following thread items
-    const uploaded = imageFiles.length > 0 ? await uploadImages(agent, imageFiles) : [];
-    const imageGroups = chunkItems(uploaded, BSKY_IMAGES_PER_POST);
-    while (items.length < imageGroups.length) items.push("");
+    // Upload everything still to post before the first post, so a failed upload leaves no half thread
+    const imageGroups: UploadedImage[][] = [];
+    for (let index = start; index < fileGroups.length; index++) {
+      imageGroups[index] = await uploadImages(agent, fileGroups[index]);
+    }
 
-    const quoteRef = options.quote ? await resolvePostRef(agent, options.quote) : null;
+    const quoteRef = options.quote && start === 0 ? await resolvePostRef(agent, options.quote) : null;
     const card = options.linkCard ?? null;
-    let cardIndex = card && !quoteRef ? Math.max(0, items.findIndex((item) => item.includes(card.uri))) : -1;
-    if (cardIndex >= 0 && imageGroups[cardIndex]?.length) cardIndex = -1;
+    let cardIndex = card && !options.quote ? Math.max(0, items.findIndex((item) => item.includes(card.uri))) : -1;
+    if (cardIndex >= 0 && fileGroups[cardIndex]?.length) cardIndex = -1;
 
-    let parent: StrongRef | null = null;
-    for (const [index, itemText] of items.entries()) {
+    for (let index = start; index < items.length; index++) {
       const images = imageGroups[index] ?? [];
       let embed: PostEmbed | undefined;
       if (index === 0 && quoteRef && images.length > 0) {
@@ -789,12 +806,13 @@ export async function postToBluesky(
       } else if (index === cardIndex && card) {
         embed = (await buildExternalEmbed(agent, card)) as PostEmbed;
       }
-      const reply: { root: StrongRef; parent: StrongRef } | undefined =
-        root && parent ? { root, parent } : undefined;
-      const created = await createPost(agent, itemText, embed, reply);
-      if (!root) root = created;
-      parent = created;
-      posted++;
+      const { root, last } = progress;
+      const reply = root && last ? { root: strongRef(root), parent: strongRef(last) } : undefined;
+      const created = await createPost(agent, items[index], embed, reply);
+      progress.last = { id: created.uri, cid: created.cid };
+      progress.root ??= progress.last;
+      progress.url ??= bskyPostUrl(account.handle, created.uri) ?? undefined;
+      progress.posted.push(prints[index]);
     }
 
     return {
@@ -802,10 +820,11 @@ export async function postToBluesky(
       handle: account.handle,
       platform: "bluesky",
       success: true,
-      postUrl: bskyPostUrl(account.handle, (root as StrongRef).uri) ?? undefined,
+      postUrl: progress.url,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = describeError(error);
+    const posted = progress.posted.length;
     const partial = posted > 0 && posted < items.length;
     return {
       accountId: account.id,
@@ -815,7 +834,8 @@ export async function postToBluesky(
       error: partial
         ? translate("error.thread.partial", { posted, total: items.length, reason: message })
         : message,
-      postUrl: root ? (bskyPostUrl(account.handle, root.uri) ?? undefined) : undefined,
+      postUrl: progress.url,
+      resume: progress,
     };
   }
 }
@@ -908,5 +928,6 @@ export async function postToAccounts(
   imageFiles: PostImageInput[] = []
 ): Promise<MultiPostResult[]> {
   const { publishToAccounts } = await import("./posting");
-  return publishToAccounts({ items: [text], fullText: text, images: imageFiles }, accountIds);
+  const imagesFor = imageFiles.length > 0 ? async () => imageFiles : undefined;
+  return publishToAccounts({ items: [text], fullText: text, imagesFor }, accountIds);
 }

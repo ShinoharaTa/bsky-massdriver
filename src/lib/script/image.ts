@@ -61,6 +61,8 @@ export type ProcessedImageResult =
     }
   | {
       ok: false;
+      /** The file can't be used anywhere (wrong type or broken), as opposed to not fitting these limits */
+      unusable?: boolean;
       error: string;
       width: number;
       height: number;
@@ -81,6 +83,7 @@ export async function preprocessImage(
   if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
     return {
       ok: false,
+      unusable: true,
       error: translate("error.image.unsupported"),
       width: 0,
       height: 0,
@@ -89,7 +92,19 @@ export async function preprocessImage(
   }
 
   const { maxBytes, maxDimension, forceWebP, maxPixels, keepOriginalWhenFits } = config;
-  const loaded = await loadImage(file);
+  let loaded: LoadedImage;
+  try {
+    loaded = await loadImage(file);
+  } catch {
+    return {
+      ok: false,
+      unusable: true,
+      error: translate("error.image.loadFailed"),
+      width: 0,
+      height: 0,
+      bytes: file.size,
+    };
+  }
   const { width, height } = fitWithinPixels(
     fitWithinBounds(loaded.width, loaded.height, maxDimension),
     maxPixels
@@ -186,7 +201,12 @@ export async function preprocessImage(
     }
 
     const targetType = forceWebP ? "image/webp" : outputType;
-    const lossyResult = await encodeLossyWithinLimit(canvas, file, targetType, maxBytes);
+    let lossyResult = await encodeLossyWithinLimit(canvas, file, targetType, maxBytes);
+    if (!lossyResult && targetType === "image/webp") {
+      // Safari can't write WebP: use JPEG there
+      const jpegCanvas = renderToCanvas(loaded.bitmap, width, height, "#ffffff");
+      if (jpegCanvas) lossyResult = await encodeLossyWithinLimit(jpegCanvas, file, "image/jpeg", maxBytes);
+    }
     if (lossyResult) {
       return {
         ok: true,
@@ -254,7 +274,10 @@ async function loadImage(file: File): Promise<LoadedImage> {
   const objectUrl = URL.createObjectURL(file);
 
   if ("createImageBitmap" in window) {
-    const bitmap = await createImageBitmap(file);
+    const bitmap = await createImageBitmap(file).catch((error) => {
+      URL.revokeObjectURL(objectUrl);
+      throw error;
+    });
     return {
       bitmap,
       width: bitmap.width,
@@ -295,7 +318,8 @@ async function encodeLossyWithinLimit(
 ) {
   for (const quality of LOSSY_QUALITIES) {
     const blob = await canvasToBlob(canvas, outputType, quality);
-    if (!blob) continue;
+    // A browser that can't write this type hands back a PNG instead
+    if (!blob || blob.type !== outputType) return null;
     if (blob.size <= maxBytes) {
       return {
         file: new File([blob], renameFileExtension(file.name, outputType), {

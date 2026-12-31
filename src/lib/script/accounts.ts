@@ -34,6 +34,8 @@ export type MastodonStoredAccount = {
 export type StoredAccount = BlueskyStoredAccount | NostrStoredAccount | MastodonStoredAccount;
 
 export const MAX_ACCOUNTS = 10;
+/** ?tab= value that opens the ActivityPub form on /login and /account */
+export const ACTIVITYPUB_TAB = "activitypub";
 const ACCOUNTS_KEY = "accounts";
 const ACTIVE_ACCOUNT_KEY = "activeAccountId";
 const LEGACY_SESSION_KEY = "sess";
@@ -137,14 +139,23 @@ export function isMastodonAccount(account: StoredAccount): account is MastodonSt
   return account.platform === "mastodon";
 }
 
+/** Short name, for badges next to a handle */
 export function platformLabel(platform: Platform): string {
   if (platform === "nostr") return "Nostr";
   if (platform === "mastodon") return "Masto";
   return "Bsky";
 }
 
+/** Full name, as used on the sign-in tabs and in explanations */
+export function platformName(platform: Platform): string {
+  if (platform === "nostr") return "Nostr";
+  if (platform === "mastodon") return "ActivityPub";
+  return "Bluesky";
+}
+
+/** Letter shown when an account has no picture. The service is told apart by color or a mark, not by this letter. */
 export function accountInitial(account: StoredAccount): string {
-  if (account.platform === "nostr") return "N";
-  if (account.platform === "mastodon") return "M";
-  return (account.handle.slice(0, 1) || "?").toUpperCase();
+  // A Nostr account without a profile name has its key as the handle: the letter would always be "n"
+  if (account.platform === "nostr" && account.handle.startsWith("npub1")) return "N";
+  return ([...account.handle][0] || "?").toUpperCase();
 }

@@ -18,6 +18,7 @@
 
   const successCount = $derived(results.filter((r) => r.success).length);
   const failed = $derived(results.filter((r) => !r.success));
+  const hasPartial = $derived(failed.some((r) => (r.resume?.posted.length ?? 0) > 0));
   const summary = $derived(
     failed.length === 0
       ? $t("postResult.summaryAll", { count: successCount })
@@ -49,7 +50,7 @@
             <span class="error">{result.error}</span>
           {/if}
         </span>
-        {#if result.success && result.postUrl}
+        {#if result.postUrl}
           <a
             class="open"
             href={result.postUrl}
@@ -65,7 +66,7 @@
   </ul>
   {#if failed.length > 0}
     <div class="failure-foot">
-      <p>{$t("postResult.keptText")}</p>
+      <p>{$t("postResult.keptText")}{#if hasPartial}<br />{$t("postResult.resumeNote")}{/if}</p>
       {#if onRetry}
         <button
           type="button"

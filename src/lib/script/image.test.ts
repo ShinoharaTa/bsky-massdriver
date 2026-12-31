@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fitWithinBounds,
   fitWithinPixels,
@@ -6,6 +6,7 @@ import {
   mastodonImageConfig,
   mimeLabel,
   nostrImageConfig,
+  preprocessImage,
   renameFileExtension,
 } from "./image";
 import { locale, translate } from "../i18n";
@@ -118,5 +119,56 @@ describe("platform image configs", () => {
     const config = mastodonImageConfig({ imageSizeLimit: 10_000_000, imageMatrixLimit: 8_294_400 });
     expect(config.maxBytes).toBe(8_000_000);
     expect(config.maxPixels).toBe(8_294_400);
+  });
+});
+
+describe("preprocessImage", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // The canvas only ever sees pixels. `encode` decides what comes out for each requested type.
+  function stubCanvas(encode: (type: string) => Blob) {
+    const createImageBitmap = vi.fn<(file: File) => Promise<unknown>>(async () => ({ width: 100, height: 50, close: () => {} }));
+    vi.stubGlobal("window", { createImageBitmap });
+    vi.stubGlobal("createImageBitmap", createImageBitmap);
+    vi.stubGlobal("document", {
+      createElement: () => ({
+        getContext: () => ({ fillRect: () => {}, drawImage: () => {} }),
+        toBlob: (done: (blob: Blob) => void, type: string) => done(encode(type)),
+      }),
+    });
+    return createImageBitmap;
+  }
+
+  // JPEG start, then an APP1 segment with EXIF
+  const exif = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10, ...new TextEncoder().encode("Exif\0\0GPS35.68N")]);
+  const photo = new File([exif], "photo.jpg", { type: "image/jpeg" });
+
+  it("re-encodes a photo that already fits, so its EXIF data stays on the device", async () => {
+    stubCanvas((type) => new Blob(["pixels"], { type }));
+    for (const config of [undefined, nostrImageConfig(), mastodonImageConfig({ imageSizeLimit: 1e7, imageMatrixLimit: 1e7 })]) {
+      const result = await preprocessImage(photo, config);
+      if (!result.ok) throw new Error(result.error);
+      expect(await result.file.text()).toBe("pixels");
+    }
+  });
+
+  it("reports an image that can't fit without calling the file unusable", async () => {
+    stubCanvas((type) => new Blob(["x".repeat(500)], { type }));
+    const result = await preprocessImage(photo, nostrImageConfig(100));
+    expect(result.ok).toBe(false);
+    expect(result).not.toHaveProperty("unusable");
+  });
+
+  it("uses JPEG where the browser can't write WebP", async () => {
+    stubCanvas((type) => new Blob(["pixels"], { type: type === "image/webp" ? "image/png" : type }));
+    const result = await preprocessImage(photo, nostrImageConfig());
+    expect(result.ok && result.file.type).toBe("image/jpeg");
+    expect(result.ok && result.file.name).toBe("photo.jpg");
+  });
+
+  it("marks broken files and other types as unusable", async () => {
+    stubCanvas((type) => new Blob(["pixels"], { type })).mockRejectedValueOnce(new Error("decode"));
+    expect(await preprocessImage(photo)).toMatchObject({ ok: false, unusable: true, error: translate("error.image.loadFailed") });
+    expect(await preprocessImage(new File(["x"], "a.gif", { type: "image/gif" }))).toMatchObject({ ok: false, unusable: true });
   });
 });

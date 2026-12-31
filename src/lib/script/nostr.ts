@@ -6,7 +6,8 @@ import { hexToBytes } from "nostr-tools/utils";
 import type { NostrStoredAccount } from "./accounts";
 import { readAccounts, writeAccounts, isNostrAccount } from "./accounts";
 import type { MultiPostResult, PostImageInput } from "./bsky";
-import { buildImetaTag, uploadToNip96 } from "./nip96";
+import { describeError } from "./errors";
+import { buildImetaTag, requireHttpsUrl, uploadToNip96 } from "./nip96";
 import { translate } from "../i18n";
 
 export const DEFAULT_RELAYS = [
@@ -182,7 +183,8 @@ export async function postToNostr(
 
       for (let i = 0; i < uploads.length; i++) {
         const img = imageFiles[i];
-        content += `\n${uploads[i].url}`;
+        // Checked again here: this text is about to be signed
+        content += `\n${requireHttpsUrl(uploads[i].url)}`;
         tags.push(
           buildImetaTag(uploads[i], { type: img.file.type, width: img.width, height: img.height, alt: img.alt })
         );
@@ -242,7 +244,7 @@ export async function postToNostr(
       handle: account.handle,
       platform: "nostr",
       success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
+      error: describeError(error),
     };
   } finally {
     pool.destroy();
