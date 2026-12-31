@@ -92,3 +92,10 @@ export type ThreadPlan = {
   items: string[];
   imagesPerPost: number;
 };
+
+/** One plan for all Mastodon servers, or one per server when the posts would come out differently */
+export function mergeServerPlans(servers: ThreadPlan[], sharedName: string): ThreadPlan[] {
+  const signature = ({ items, imagesPerPost }: ThreadPlan) => JSON.stringify([items, imagesPerPost]);
+  const same = servers.every((server) => signature(server) === signature(servers[0]));
+  return same ? servers.slice(0, 1).map((server) => ({ ...server, name: sharedName })) : servers;
+}

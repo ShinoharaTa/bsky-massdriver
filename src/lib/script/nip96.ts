@@ -70,12 +70,15 @@ export function fetchNip96Info(origin: string): Promise<Nip96Info> {
   return cached;
 }
 
+function maxBytesOf(info: Nip96Info): number | null {
+  const size = info.plans?.free?.max_byte_size;
+  return typeof size === "number" && Number.isSafeInteger(size) && size > 0 ? size : null;
+}
+
 /** The largest file the server takes on its free plan, if it says so */
 export async function getNip96MaxBytes(origin: string): Promise<number | null> {
   try {
-    const info = await fetchNip96Info(origin);
-    const size = info.plans?.free?.max_byte_size;
-    return typeof size === "number" && Number.isSafeInteger(size) && size > 0 ? size : null;
+    return maxBytesOf(await fetchNip96Info(origin));
   } catch {
     return null;
   }
@@ -118,6 +121,14 @@ export async function uploadToNip96(
   const nip96Info = await fetchNip96Info(serverUrl);
   if (!nip96Info.api_url) {
     throw new Error(translate("error.nip96.apiUrlMissing"));
+  }
+
+  // The limit may not have been known when the image was converted (the server info failed to load then)
+  const maxBytes = maxBytesOf(nip96Info);
+  if (maxBytes !== null && file.size > maxBytes) {
+    throw new Error(
+      translate("error.image.tooLargeAfterPreprocess", { name: file.name, size: Math.round(file.size / 1024) })
+    );
   }
 
   const apiUrl = requireHttpsUrl(nip96Info.api_url);

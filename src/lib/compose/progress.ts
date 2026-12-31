@@ -24,10 +24,15 @@ export type ThreadProgress = {
   pending?: { print: string; key: string };
 };
 
-type PrintableImage = { id?: string; file: { name: string; size: number } };
+type PrintableImage = { id: string } | { id?: string; file: { name: string; size: number } };
 
 export function itemPrint(text: string, images: PrintableImage[]): string {
-  return JSON.stringify([text, images.map((image) => image.id ?? `${image.file.name}:${image.file.size}`)]);
+  return JSON.stringify([text, images.map((image) => ("file" in image && !image.id ? `${image.file.name}:${image.file.size}` : image.id))]);
+}
+
+/** Fingerprints of all items of a thread whose posts take `perPost` images each */
+export function threadPrints(items: string[], images: PrintableImage[], perPost: number): string[] {
+  return items.map((item, index) => itemPrint(item, images.slice(index * perPost, (index + 1) * perPost)));
 }
 
 /**

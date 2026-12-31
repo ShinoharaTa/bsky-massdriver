@@ -138,4 +138,23 @@ describe("uploadToNip96", () => {
     expect(await getNip96MaxBytes("https://h.example")).toBe(100_000);
     expect(await getNip96MaxBytes("https://i.example")).toBeNull();
   });
+
+  it("checks the size again when the limit only became known at upload time", async () => {
+    let tries = 0;
+    const fetchMock = stub({
+      "https://j.example/.well-known/nostr/nip96.json": () =>
+        ++tries === 1
+          ? new Response("", { status: 503 })
+          : Response.json({ api_url: "https://j.example/up", plans: { free: { max_byte_size: 100_000 } } }),
+      "https://j.example/up": () => uploaded("https://j.example/a.webp"),
+    });
+    expect(await getNip96MaxBytes("https://j.example")).toBeNull();
+    const large = new File(["x".repeat(500_000)], "a.webp", { type: "image/webp" });
+    await expect(uploadToNip96(large, generateSecretKey(), "https://j.example")).rejects.toThrow(
+      translate("error.image.tooLargeAfterPreprocess", { name: "a.webp", size: 488 })
+    );
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain("https://j.example/up");
+    const exact = new File(["x".repeat(100_000)], "a.webp", { type: "image/webp" });
+    expect((await uploadToNip96(exact, generateSecretKey(), "https://j.example")).url).toBe("https://j.example/a.webp");
+  });
 });

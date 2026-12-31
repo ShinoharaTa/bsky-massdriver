@@ -5,7 +5,7 @@ import { AtpAgent, RichText, lexicons } from "@atproto/api";
 import type { AtpPersistSessionHandler, AtpSessionData, BlobRef } from "@atproto/api";
 import { bskyPostUrl } from "../compose/text";
 import { setMessage } from "../../stores/MassDriver";
-import { itemPrint, resumeIndex, type PostedRef, type ThreadProgress } from "../compose/progress";
+import { resumeIndex, threadPrints, type PostedRef, type ThreadProgress } from "../compose/progress";
 import { padForImages } from "../compose/thread";
 import { translate } from "../i18n";
 import { describeError } from "./errors";
@@ -773,7 +773,7 @@ export async function postToBluesky(
   // Up to BSKY_IMAGES_PER_POST images per post: more images continue in the following thread items
   const items = padForImages([text, ...(options.continuation ?? [])], imageFiles.length, BSKY_IMAGES_PER_POST);
   const fileGroups = chunkItems(imageFiles, BSKY_IMAGES_PER_POST);
-  const prints = items.map((item, index) => itemPrint(item, fileGroups[index] ?? []));
+  const prints = threadPrints(items, imageFiles, BSKY_IMAGES_PER_POST);
   try {
     const start = resumeIndex(earlier, prints);
     const { agent, resume } = createAgentForSession(account);

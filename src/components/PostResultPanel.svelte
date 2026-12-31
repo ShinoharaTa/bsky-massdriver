@@ -8,11 +8,14 @@
     results,
     onDismiss,
     onRetry,
+    onStartOver,
     retrying = false,
   }: {
     results: MultiPostResult[];
     onDismiss: () => void;
     onRetry?: (accountIds: string[]) => void;
+    /** Forget the partly posted threads and send the text as a new post */
+    onStartOver?: () => void;
     retrying?: boolean;
   } = $props();
 
@@ -67,16 +70,23 @@
   {#if failed.length > 0}
     <div class="failure-foot">
       <p>{$t("postResult.keptText")}{#if hasPartial}<br />{$t("postResult.resumeNote")}{/if}</p>
-      {#if onRetry}
-        <button
-          type="button"
-          class="retry"
-          disabled={retrying}
-          onclick={() => onRetry(failed.map((r) => r.accountId))}
-        >
-          {$t("postResult.retry")}
-        </button>
-      {/if}
+      <div class="foot-actions">
+        {#if onRetry}
+          <button
+            type="button"
+            class="retry"
+            disabled={retrying}
+            onclick={() => onRetry(failed.map((r) => r.accountId))}
+          >
+            {$t("postResult.retry")}
+          </button>
+        {/if}
+        {#if hasPartial && onStartOver}
+          <button type="button" class="start-over" disabled={retrying} onclick={onStartOver}>
+            {$t("postResult.startOver")}
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
 </section>
@@ -212,6 +222,24 @@
     cursor: pointer;
     flex-shrink: 0;
   }
+  .foot-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .start-over {
+    height: 40px;
+    padding: 0 8px;
+    border: none;
+    background: transparent;
+    color: var(--text-soft);
+    font-size: var(--font-xs);
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .start-over:disabled,
   .retry:disabled {
     opacity: 0.5;
   }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
+  import { get } from "svelte/store";
   import { page } from "$app/state";
   import { goto, afterNavigate } from "$app/navigation";
   import { v4 as uuidv4 } from "uuid";
@@ -31,7 +32,7 @@
     planMastodonThread,
     type MastodonLimits,
   } from "../lib/script/mastodon";
-  import { publishToAccounts, extractHashtags } from "../lib/script/posting";
+  import { publishToAccounts, extractHashtags, isPostedPartUnchanged } from "../lib/script/posting";
   import {
     BSKY_MAX_GRAPHEMES,
     countGraphemes,
@@ -42,10 +43,12 @@
     removeUrlFromText,
     trimPostContent,
   } from "../lib/compose/text";
-  import { joinForSinglePost, padForImages, splitIntoThread, type ThreadPlan } from "../lib/compose/thread";
+  import { planSend, recordResults } from "../lib/compose/delivery";
+  import { joinForSinglePost, mergeServerPlans, padForImages, splitIntoThread, type ThreadPlan } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
   import { MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
   import { isLoading, urlQuery, setMessage } from "../stores/MassDriver";
+  import { delivery } from "../stores/delivery";
   import { loadAvatars } from "../stores/avatars";
   import Icon from "../components/Icon.svelte";
   import AccountPicker from "../components/AccountPicker.svelte";
@@ -76,7 +79,8 @@
   let attachments: AttachmentItem[] = $state([]);
   let accounts: StoredAccount[] = $state([]);
   let selectedAccountIds: string[] = $state([]);
-  let lastPostResults: MultiPostResult[] = $state([]);
+  // Coming back from another screen, unfinished sends are shown again
+  let resultsOpen = $state(get(delivery).session !== null);
   let isSubmitting = $state(false);
   let sheetOpen = $state(false);
   let menuOpen = $state(false);
@@ -155,17 +159,11 @@
       });
     }
     const servers = mastodonTargets.map(({ instance, limits }) => ({
-      host: new URL(instance).host,
+      name: new URL(instance).host,
       items: planMastodonThread(fullText, readyAttachments.length, limits),
       imagesPerPost: limits.maxMediaAttachments,
     }));
-    const signature = (s: (typeof servers)[number]) => `${s.items.length}:${s.imagesPerPost}`;
-    // One line for all servers, unless they split differently
-    const same = servers.every((s) => signature(s) === signature(servers[0]));
-    for (const { host, items, imagesPerPost } of same ? servers.slice(0, 1) : servers) {
-      plans.push({ name: same ? platformName("mastodon") : host, items, imagesPerPost });
-    }
-    return plans;
+    return [...plans, ...mergeServerPlans(servers, platformName("mastodon"))];
   });
   const splitPlans = $derived(threadPlans.filter((plan) => plan.items.length > 1));
   const isThread = $derived(splitPlans.length > 0);
@@ -464,28 +462,17 @@
   // Posting
   // ---------------------------------------------------------------------------
 
-  // The content of the last attempt. Posting it again must not reach accounts that already have it.
-  let lastSubmission = "";
-
   function submissionKey() {
     return JSON.stringify([postText, readyAttachments.map((item) => item.id)]);
   }
 
+  // Every way to send comes through here (button, Ctrl + Enter, retry), so all of them continue a
+  // partly posted thread instead of posting its start again.
   async function submitForm(retryIds?: string[]) {
     if (isSubmitting) return;
-    const hasFailures = lastPostResults.some((r) => !r.success);
-    const isRetry = retryIds !== undefined || (hasFailures && submissionKey() === lastSubmission);
-    let targetIds = retryIds ?? selectedAccountIds;
-    if (isRetry && targetIds.length > 0) {
-      const done = new Set(lastPostResults.filter((r) => r.success).map((r) => r.accountId));
-      targetIds = targetIds.filter((id) => !done.has(id));
-      if (!targetIds.length) {
-        setMessage($t("compose.alreadyPosted"), "warning");
-        return;
-      }
-    }
+    const requestedIds = retryIds ?? selectedAccountIds;
     if (!postText.length && readyAttachments.length === 0) return;
-    if (!targetIds.length) {
+    if (!requestedIds.length) {
       setMessage($t("compose.selectAccount"), "warning");
       return;
     }
@@ -501,6 +488,21 @@
     isSubmitting = true;
     $isLoading = true;
     try {
+      const contentKey = submissionKey();
+      const imageIds = readyAttachments.map((item) => item.id);
+      const plan = await planSend(
+        $delivery.session,
+        requestedIds,
+        contentKey,
+        (id, progress) => isPostedPartUnchanged(id, { items: threadItems, fullText, imageIds }, progress),
+        retryIds !== undefined
+      );
+      if (plan.kind !== "send") {
+        resultsOpen = true;
+        setMessage($t(plan.kind === "changed" ? "error.thread.changed" : "compose.alreadyPosted"), "warning");
+        return;
+      }
+
       const hashtags = extractHashtags(postText);
       const card = await buildLinkCardInput();
       const results = await publishToAccounts(
@@ -511,17 +513,22 @@
           linkCard: card,
           quote: quoteTarget,
         },
-        targetIds,
-        isRetry ? Object.fromEntries(lastPostResults.map((r) => [r.accountId, r.resume])) : {}
+        plan.accountIds,
+        plan.resume
       );
-      lastSubmission = submissionKey();
-      // On a retry, keep the earlier successes on screen and replace only the retried rows
-      lastPostResults = isRetry ? mergeResults(lastPostResults, results) : results;
+      const session = recordResults($delivery.session, contentKey, results, plan.continues);
+      // On a retry, keep the earlier successes on screen and replace only the retried rows.
+      // For a new post, keep only the threads that are still waiting to go on.
+      const kept = $delivery.results.filter((r) => plan.continues || session?.failed[r.accountId]);
+      $delivery = { session, results: mergeResults(kept, results) };
+      resultsOpen = true;
       saveHashtagHistory(hashtags);
 
       const successCount = results.filter((item) => item.success).length;
       if (successCount === results.length) {
         setMessage($t("compose.postSuccess", { success: successCount, total: results.length }), "success");
+        // Another account still needs the text and images for its retry
+        if ($delivery.session) return;
         text = "";
         dismissedCardUrl = null;
         clearDraft();
@@ -554,6 +561,10 @@
   function mergeResults(previous: MultiPostResult[], next: MultiPostResult[]) {
     const added = next.filter((n) => !previous.some((r) => r.accountId === n.accountId));
     return [...previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r), ...added];
+  }
+
+  function forgetDelivery() {
+    $delivery = { session: null, results: [] };
   }
 
   function retryFailed(accountIds: string[]) {
@@ -679,7 +690,7 @@
     dismissedCardUrl = null;
     clearDraft();
     clearAttachments();
-    lastPostResults = [];
+    forgetDelivery();
     textareaElement?.focus();
   }
 
@@ -839,11 +850,12 @@
       status={draftSaved ? $t("compose.draftSaved") : ""}
     />
 
-    {#if lastPostResults.length > 0}
+    {#if resultsOpen && $delivery.results.length > 0}
       <PostResultPanel
-        results={lastPostResults}
-        onDismiss={() => (lastPostResults = [])}
+        results={$delivery.results}
+        onDismiss={() => (resultsOpen = false)}
         onRetry={retryFailed}
+        onStartOver={forgetDelivery}
         retrying={isSubmitting}
       />
     {/if}

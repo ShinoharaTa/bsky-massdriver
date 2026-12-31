@@ -47,7 +47,7 @@
       <li>サーバーのログイン画面でログインし、投稿を許可すると、Mass Driver に戻って追加が完了します。</li>
     </ol>
     <p>
-      対応ソフトは Mastodon・Pleroma・Akkoma・GoToSocial など、Mastodon 互換の API を持つサーバーです（Misskey には対応していません）。<br />
+      Mastodon・Pleroma・Akkoma・GoToSocial など、Mastodon 互換の API を持つサーバーに対応しています（Misskey には対応していません）。<br />
       投稿の公開範囲は、サーバー側のアカウント設定にある既定の公開範囲に従います。
     </p>
 

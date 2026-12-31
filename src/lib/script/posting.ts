@@ -5,10 +5,12 @@ import {
   isMastodonAccount,
   type StoredAccount,
 } from "./accounts";
-import type { ThreadProgress } from "../compose/progress";
+import { resumeIndex, threadPrints, type ThreadProgress } from "../compose/progress";
+import { padForImages } from "../compose/thread";
 import { translate } from "../i18n";
 import { describeError } from "./errors";
 import {
+  BSKY_IMAGES_PER_POST,
   postToBluesky,
   type MultiPostResult,
   type PostImageInput,
@@ -16,7 +18,7 @@ import {
   type QuoteTarget,
 } from "./bsky";
 import { getNostrMediaServer, postToNostr } from "./nostr";
-import { getMastodonLimits, postToMastodon } from "./mastodon";
+import { getMastodonLimits, planMastodonThread, postToMastodon } from "./mastodon";
 import { getNip96MaxBytes } from "./nip96";
 import { BLUESKY_IMAGE_CONFIG, mastodonImageConfig, nostrImageConfig, type ImagePreprocessConfig } from "./image";
 
@@ -57,6 +59,31 @@ export async function publishToAccounts(
   const targets = allAccounts.filter((a) => accountIds.includes(a.id));
 
   return Promise.all(targets.map((account) => publishToSingleAccount(account, content, resume[account.id])));
+}
+
+/** Whether the content still starts with the items this account already posted, by the same split as posting uses */
+export async function isPostedPartUnchanged(
+  accountId: string,
+  content: Pick<PostContent, "items" | "fullText"> & { imageIds: string[] },
+  progress: ThreadProgress
+): Promise<boolean> {
+  const account = readAccounts().find((a) => a.id === accountId);
+  if (!account) return true;
+  const images = content.imageIds.map((id) => ({ id }));
+  let prints: string[];
+  if (isMastodonAccount(account)) {
+    const limits = await getMastodonLimits(account.instance);
+    prints = threadPrints(planMastodonThread(content.fullText, images.length, limits), images, limits.maxMediaAttachments);
+  } else {
+    const items = content.items.length > 0 ? content.items : [""];
+    prints = threadPrints(padForImages(items, images.length, BSKY_IMAGES_PER_POST), images, BSKY_IMAGES_PER_POST);
+  }
+  try {
+    resumeIndex(progress, prints);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function imagesForConfig(

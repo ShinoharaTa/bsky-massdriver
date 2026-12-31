@@ -6,7 +6,7 @@
 
 import { addAccount, type MastodonStoredAccount } from "./accounts";
 import type { MultiPostResult, PostImageInput } from "./bsky";
-import { itemPrint, resumeIndex, type ThreadProgress } from "../compose/progress";
+import { resumeIndex, threadPrints, type ThreadProgress } from "../compose/progress";
 import { padForImages, splitIntoThread } from "../compose/thread";
 import { translate } from "../i18n";
 import { describeError, isNetworkError } from "./errors";
@@ -300,7 +300,7 @@ export async function postToMastodon(
     const items = planMastodonThread(text, images.length, limits);
     const imagesOf = (index: number) =>
       images.slice(index * limits.maxMediaAttachments, (index + 1) * limits.maxMediaAttachments);
-    const prints = items.map((item, index) => itemPrint(item, imagesOf(index)));
+    const prints = threadPrints(items, images, limits.maxMediaAttachments);
     total = items.length;
 
     for (let index = resumeIndex(resume, prints); index < items.length; index++) {
