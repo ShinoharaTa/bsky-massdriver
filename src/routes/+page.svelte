@@ -543,6 +543,13 @@
     tick().then(autosize);
   });
 
+  // Pressing an action bar button must not blur the textarea: the bottom nav would come back
+  // (see app.css), move the button away from the pointer, and the click would be lost
+  function keepComposerFocus(event: MouseEvent) {
+    if (document.activeElement !== textareaElement) return;
+    if ((event.target as Element).closest("button")) event.preventDefault();
+  }
+
   async function applyTextWithCursor(nextText: string, nextCursor: number) {
     text = nextText;
     saveDraft();
@@ -799,7 +806,8 @@
       <FeatureGuide onInsert={insertAtCursor} onCopyShareUrl={copyPostUrl} onDismiss={dismissGuide} />
     {/if}
 
-    <div class="action-bar">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="action-bar" onmousedown={keepComposerFocus}>
       <div class="tools">
         <button
           type="button"
