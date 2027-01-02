@@ -62,12 +62,40 @@ function splitLong(text: string, max: number): string[] {
 
 // Splits a post into thread items of at most `max` graphemes each.
 // "---" lines are honoured first; anything still too long is cut at natural breaks.
+// `max` can come from a server: anything below 1 would never get through the text, so it is ignored.
 export function splitIntoThread(text: string, max: number = BSKY_MAX_GRAPHEMES): string[] {
+  const limit = positiveInt(max, BSKY_MAX_GRAPHEMES);
   const sections = text.split(MANUAL_BREAK).map(trimEdges).filter(Boolean);
-  return sections.flatMap((section) => splitLong(section, max));
+  return sections.flatMap((section) => splitLong(section, limit));
+}
+
+function positiveInt(value: number, fallback: number): number {
+  const whole = Math.floor(value);
+  return Number.isSafeInteger(whole) && whole > 0 ? whole : fallback;
+}
+
+// Thread items for a text with images: images beyond `perPost` continue in extra items without text.
+// Always at least one item.
+export function padForImages(items: string[], imageCount: number, perPost: number): string[] {
+  const needed = Math.max(1, Math.ceil(imageCount / positiveInt(perPost, 1)));
+  return items.length >= needed ? items : [...items, ...Array<string>(needed - items.length).fill("")];
 }
 
 // Text for platforms without a length limit (Nostr): the whole post, without the "---" lines.
 export function joinForSinglePost(text: string): string {
   return text.split(MANUAL_BREAK).map(trimEdges).filter(Boolean).join("\n\n");
+}
+
+/** How one target would post the current text and images */
+export type ThreadPlan = {
+  name: string;
+  items: string[];
+  imagesPerPost: number;
+};
+
+/** One plan for all Mastodon servers, or one per server when the posts would come out differently */
+export function mergeServerPlans(servers: ThreadPlan[], sharedName: string): ThreadPlan[] {
+  const signature = ({ items, imagesPerPost }: ThreadPlan) => JSON.stringify([items, imagesPerPost]);
+  const same = servers.every((server) => signature(server) === signature(servers[0]));
+  return same ? servers.slice(0, 1).map((server) => ({ ...server, name: sharedName })) : servers;
 }

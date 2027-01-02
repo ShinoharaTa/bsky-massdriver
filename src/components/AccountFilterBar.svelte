@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { StoredAccount } from "../lib/script/bsky";
   import Icon from "./Icon.svelte";
+  import { platformLabel } from "../lib/script/accounts";
   import { t } from "../lib/i18n";
 
   let {
@@ -15,8 +16,8 @@
     label?: string;
   } = $props();
 
-  function platformLabel(account: StoredAccount): string {
-    return account.platform === "nostr" ? "Nostr" : "Bsky";
+  function platformText(account: StoredAccount): string {
+    return platformLabel(account.platform);
   }
 </script>
 
@@ -33,7 +34,7 @@
       onclick={() => toggleAccount(account.id)}
     >
       <span class="check">{#if selectedAccountIds.includes(account.id)}<Icon name="check" size={10} />{/if}</span>
-      <span class="platform-tag" class:nostr={account.platform === "nostr"}>{platformLabel(account)}</span>
+      <span class="platform-tag" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>{platformText(account)}</span>
       <span class="chip-handle">@{account.handle}</span>
     </button>
   {/each}

@@ -2,21 +2,26 @@
   import type { MultiPostResult } from "../lib/script/bsky";
   import Icon from "./Icon.svelte";
   import { t } from "../lib/i18n";
+  import { platformLabel } from "../lib/script/accounts";
 
   let {
     results,
     onDismiss,
     onRetry,
+    onStartOver,
     retrying = false,
   }: {
     results: MultiPostResult[];
     onDismiss: () => void;
     onRetry?: (accountIds: string[]) => void;
+    /** Forget the partly posted threads and send the text as a new post */
+    onStartOver?: () => void;
     retrying?: boolean;
   } = $props();
 
   const successCount = $derived(results.filter((r) => r.success).length);
   const failed = $derived(results.filter((r) => !r.success));
+  const hasPartial = $derived(failed.some((r) => (r.resume?.posted.length ?? 0) > 0));
   const summary = $derived(
     failed.length === 0
       ? $t("postResult.summaryAll", { count: successCount })
@@ -41,14 +46,14 @@
         </span>
         <span class="who">
           <span class="handle">
-            <span class="platform" class:nostr={result.platform === "nostr"}>{result.platform === "nostr" ? "Nostr" : "Bsky"}</span>
+            <span class="platform" class:nostr={result.platform === "nostr"} class:masto={result.platform === "mastodon"}>{platformLabel(result.platform)}</span>
             @{result.handle}
           </span>
           {#if !result.success && result.error}
             <span class="error">{result.error}</span>
           {/if}
         </span>
-        {#if result.success && result.postUrl}
+        {#if result.postUrl}
           <a
             class="open"
             href={result.postUrl}
@@ -64,17 +69,24 @@
   </ul>
   {#if failed.length > 0}
     <div class="failure-foot">
-      <p>{$t("postResult.keptText")}</p>
-      {#if onRetry}
-        <button
-          type="button"
-          class="retry"
-          disabled={retrying}
-          onclick={() => onRetry(failed.map((r) => r.accountId))}
-        >
-          {$t("postResult.retry")}
-        </button>
-      {/if}
+      <p>{$t("postResult.keptText")}{#if hasPartial}<br />{$t("postResult.resumeNote")}{/if}</p>
+      <div class="foot-actions">
+        {#if onRetry}
+          <button
+            type="button"
+            class="retry"
+            disabled={retrying}
+            onclick={() => onRetry(failed.map((r) => r.accountId))}
+          >
+            {$t("postResult.retry")}
+          </button>
+        {/if}
+        {#if hasPartial && onStartOver}
+          <button type="button" class="start-over" disabled={retrying} onclick={onStartOver}>
+            {$t("postResult.startOver")}
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
 </section>
@@ -210,6 +222,24 @@
     cursor: pointer;
     flex-shrink: 0;
   }
+  .foot-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .start-over {
+    height: 40px;
+    padding: 0 8px;
+    border: none;
+    background: transparent;
+    color: var(--text-soft);
+    font-size: var(--font-xs);
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .start-over:disabled,
   .retry:disabled {
     opacity: 0.5;
   }

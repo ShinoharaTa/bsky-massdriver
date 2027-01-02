@@ -14,7 +14,7 @@
   );
 </script>
 
-<div class="ring {state}" role="img" aria-label={label} title={label}>
+<div class="char-ring {state}" role="img" aria-label={label} title={label}>
   <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
     <circle cx="15" cy="15" r={RADIUS} class="track" />
     <circle
@@ -32,7 +32,7 @@
 </div>
 
 <style>
-  .ring {
+  .char-ring {
     display: flex;
     align-items: center;
     gap: 4px;

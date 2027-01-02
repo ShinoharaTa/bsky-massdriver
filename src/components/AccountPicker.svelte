@@ -3,6 +3,7 @@
   import { avatars } from "../stores/avatars";
   import { t } from "../lib/i18n";
   import Icon from "./Icon.svelte";
+  import { accountInitial, platformName } from "../lib/script/accounts";
 
   let {
     accounts,
@@ -16,43 +17,52 @@
     status?: string;
   } = $props();
 
-  function initial(account: StoredAccount) {
-    return account.platform === "nostr" ? "N" : (account.handle.slice(0, 1) || "?").toUpperCase();
-  }
+  // Handles are only in a tooltip otherwise, which a phone never shows
+  const selectedNames = $derived(
+    accounts.filter((account) => selectedAccountIds.includes(account.id)).map((account) => `@${account.handle}`)
+  );
 </script>
 
-<section class="picker" aria-label={$t("compose.target")}>
-  <span class="picker-label">
-    {$t("compose.targetCount", { selected: selectedAccountIds.length, total: accounts.length })}
-  </span>
-  <div class="picker-list">
-    {#each accounts as account (account.id)}
-      {@const selected = selectedAccountIds.includes(account.id)}
-      <button
-        type="button"
-        class="picker-avatar"
-        class:selected
-        aria-pressed={selected}
-        aria-label={$t("compose.toggleAccount", { handle: account.handle })}
-        title={`@${account.handle}`}
-        onclick={() => toggleAccount(account.id)}
-      >
-        {#if $avatars[account.id]}
-          <img src={$avatars[account.id]} alt="" />
-        {:else}
-          <span class="fallback" class:nostr={account.platform === "nostr"}>{initial(account)}</span>
-        {/if}
-        {#if selected}
-          <span class="check" aria-hidden="true"><Icon name="check" size={9} /></span>
-        {/if}
-      </button>
-    {/each}
-    <a href="/account" class="picker-add" aria-label={$t("common.addAccount")} title={$t("common.addAccount")}>
-      <Icon name="plus" size={16} />
-    </a>
+<section aria-label={$t("compose.target")}>
+  <div class="picker">
+    <span class="picker-label">
+      {$t("compose.targetCount", { selected: selectedAccountIds.length, total: accounts.length })}
+    </span>
+    <div class="picker-list">
+      {#each accounts as account (account.id)}
+        {@const selected = selectedAccountIds.includes(account.id)}
+        <button
+          type="button"
+          class="picker-avatar"
+          class:selected
+          aria-pressed={selected}
+          aria-label={`${$t("compose.toggleAccount", { handle: account.handle })} (${platformName(account.platform)})`}
+          title={`@${account.handle}`}
+          onclick={() => toggleAccount(account.id)}
+        >
+          {#if $avatars[account.id]}
+            <img src={$avatars[account.id]} alt="" />
+          {:else}
+            <span class="fallback" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>{accountInitial(account)}</span>
+          {/if}
+          <span class="service {account.platform}" class:masto={account.platform === "mastodon"} aria-hidden="true">{platformName(account.platform)[0]}</span>
+          {#if selected}
+            <span class="check" aria-hidden="true"><Icon name="check" size={9} /></span>
+          {/if}
+        </button>
+      {/each}
+      <a href="/account" class="picker-add" aria-label={$t("common.addAccount")} title={$t("common.addAccount")}>
+        <Icon name="plus" size={16} />
+      </a>
+    </div>
   </div>
-  {#if status}
-    <span class="picker-status">{status}</span>
+  {#if selectedNames.length > 0 || status}
+    <div class="picker-foot">
+      <span class="picker-names">{selectedNames.join(" ")}</span>
+      {#if status}
+        <span class="picker-status">{status}</span>
+      {/if}
+    </div>
   {/if}
 </section>
 
@@ -74,7 +84,7 @@
     display: flex;
     gap: 8px;
     overflow-x: auto;
-    padding: 4px 2px;
+    padding: 4px;
     min-width: 0;
     scrollbar-width: none;
   }
@@ -134,6 +144,40 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  .service {
+    position: absolute;
+    left: -3px;
+    top: -3px;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-full);
+    border: 2px solid var(--bg);
+    background: var(--bsky-soft);
+    color: var(--bsky-fg);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .service.nostr {
+    background: var(--nostr-soft);
+    color: var(--nostr-fg);
+  }
+  .picker-foot {
+    display: flex;
+    gap: 10px;
+    padding: 0 4px;
+  }
+  .picker-names {
+    min-width: 0;
+    font-size: var(--font-2xs);
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .picker-add {
     border: 1px dashed var(--border-light);

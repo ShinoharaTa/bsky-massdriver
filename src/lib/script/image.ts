@@ -12,19 +12,41 @@ const LOSSY_QUALITIES = [0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36];
 export type ImagePreprocessConfig = {
   maxBytes: number;
   maxDimension: number;
+  /** Upper bound on width × height, for servers that limit the pixel count rather than the long side */
+  maxPixels?: number;
   forceWebP?: boolean;
+  /**
+   * Keep the original file when it already fits. Off by default: re-encoding on the device drops
+   * EXIF data such as the GPS location of a phone photo before it leaves the device.
+   */
+  keepOriginalWhenFits?: boolean;
 };
 
+// Bluesky allows up to 2 MB per image (was 1 MB) and shows images up to 2000 px on the long side
 export const BLUESKY_IMAGE_CONFIG: ImagePreprocessConfig = {
   maxBytes: BSKY_IMAGE_MAX_BYTES,
   maxDimension: BSKY_IMAGE_MAX_DIMENSION,
 };
 
-export const NOSTR_IMAGE_CONFIG: ImagePreprocessConfig = {
-  maxBytes: 1_000_000,
-  maxDimension: 2000,
-  forceWebP: true,
-};
+export const NOSTR_DEFAULT_MAX_BYTES = 4_000_000;
+
+// Nostr media servers keep what they get, so send a sharper image in a compact format (WebP).
+// The size cap follows the media server's own limit when it publishes one (NIP-96 plans).
+export function nostrImageConfig(serverMaxBytes?: number | null): ImagePreprocessConfig {
+  const maxBytes = Math.min(serverMaxBytes && serverMaxBytes > 0 ? serverMaxBytes : NOSTR_DEFAULT_MAX_BYTES, NOSTR_DEFAULT_MAX_BYTES);
+  return { maxBytes, maxDimension: 2560, forceWebP: true };
+}
+
+export const NOSTR_IMAGE_CONFIG: ImagePreprocessConfig = nostrImageConfig();
+
+// Mastodon-API servers publish their limits (bytes and total pixels); stay within both
+export function mastodonImageConfig(limits: { imageSizeLimit: number; imageMatrixLimit: number }): ImagePreprocessConfig {
+  return {
+    maxBytes: Math.min(limits.imageSizeLimit, 8_000_000),
+    maxDimension: 3840,
+    maxPixels: limits.imageMatrixLimit,
+  };
+}
 
 export type ProcessedImageResult =
   | {
@@ -39,6 +61,8 @@ export type ProcessedImageResult =
     }
   | {
       ok: false;
+      /** The file can't be used anywhere (wrong type or broken), as opposed to not fitting these limits */
+      unusable?: boolean;
       error: string;
       width: number;
       height: number;
@@ -59,6 +83,7 @@ export async function preprocessImage(
   if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
     return {
       ok: false,
+      unusable: true,
       error: translate("error.image.unsupported"),
       width: 0,
       height: 0,
@@ -66,15 +91,30 @@ export async function preprocessImage(
     };
   }
 
-  const { maxBytes, maxDimension, forceWebP } = config;
-  const loaded = await loadImage(file);
-  const { width, height } = fitWithinBounds(loaded.width, loaded.height, maxDimension);
+  const { maxBytes, maxDimension, forceWebP, maxPixels, keepOriginalWhenFits } = config;
+  let loaded: LoadedImage;
+  try {
+    loaded = await loadImage(file);
+  } catch {
+    return {
+      ok: false,
+      unusable: true,
+      error: translate("error.image.loadFailed"),
+      width: 0,
+      height: 0,
+      bytes: file.size,
+    };
+  }
+  const { width, height } = fitWithinPixels(
+    fitWithinBounds(loaded.width, loaded.height, maxDimension),
+    maxPixels
+  );
   const resized = width !== loaded.width || height !== loaded.height;
   const outputType = forceWebP ? "image/webp" : file.type;
   const needsConversion = !!forceWebP && file.type !== "image/webp";
 
   try {
-    if (!resized && !needsConversion && file.size <= maxBytes) {
+    if (keepOriginalWhenFits && !resized && !needsConversion && file.size <= maxBytes) {
       return {
         ok: true,
         file,
@@ -161,7 +201,12 @@ export async function preprocessImage(
     }
 
     const targetType = forceWebP ? "image/webp" : outputType;
-    const lossyResult = await encodeLossyWithinLimit(canvas, file, targetType, maxBytes);
+    let lossyResult = await encodeLossyWithinLimit(canvas, file, targetType, maxBytes);
+    if (!lossyResult && targetType === "image/webp") {
+      // Safari can't write WebP: use JPEG there
+      const jpegCanvas = renderToCanvas(loaded.bitmap, width, height, "#ffffff");
+      if (jpegCanvas) lossyResult = await encodeLossyWithinLimit(jpegCanvas, file, "image/jpeg", maxBytes);
+    }
     if (lossyResult) {
       return {
         ok: true,
@@ -185,6 +230,15 @@ export async function preprocessImage(
   } finally {
     loaded.cleanup();
   }
+}
+
+export function fitWithinPixels(size: { width: number; height: number }, maxPixels?: number) {
+  if (!maxPixels || size.width * size.height <= maxPixels) return size;
+  const scale = Math.sqrt(maxPixels / (size.width * size.height));
+  return {
+    width: Math.max(1, Math.floor(size.width * scale)),
+    height: Math.max(1, Math.floor(size.height * scale)),
+  };
 }
 
 export function fitWithinBounds(width: number, height: number, maxDimension: number) {
@@ -220,7 +274,10 @@ async function loadImage(file: File): Promise<LoadedImage> {
   const objectUrl = URL.createObjectURL(file);
 
   if ("createImageBitmap" in window) {
-    const bitmap = await createImageBitmap(file);
+    const bitmap = await createImageBitmap(file).catch((error) => {
+      URL.revokeObjectURL(objectUrl);
+      throw error;
+    });
     return {
       bitmap,
       width: bitmap.width,
@@ -261,7 +318,8 @@ async function encodeLossyWithinLimit(
 ) {
   for (const quality of LOSSY_QUALITIES) {
     const blob = await canvasToBlob(canvas, outputType, quality);
-    if (!blob) continue;
+    // A browser that can't write this type hands back a PNG instead
+    if (!blob || blob.type !== outputType) return null;
     if (blob.size <= maxBytes) {
       return {
         file: new File([blob], renameFileExtension(file.name, outputType), {

@@ -1,6 +1,42 @@
 import { describe, expect, it } from "vitest";
 import { countGraphemes } from "./text";
-import { hasManualBreak, joinForSinglePost, splitIntoThread } from "./thread";
+import { hasManualBreak, joinForSinglePost, mergeServerPlans, padForImages, splitIntoThread } from "./thread";
+
+describe("limits that come from a server", () => {
+  it.each([0.5, 0, -1, NaN, Infinity])("ignores a limit of %s instead of looping forever", (max) => {
+    expect(splitIntoThread("hello", max)).toEqual(["hello"]);
+  });
+
+  it("rounds a fractional limit down", () => {
+    expect(splitIntoThread("aaaa", 2.9)).toEqual(["aa", "aa"]);
+  });
+
+  it("adds items for the images past the per-post limit", () => {
+    expect(padForImages(["a"], 6, 4)).toEqual(["a", ""]);
+    expect(padForImages(["a", "b"], 6, 4)).toEqual(["a", "b"]);
+    expect(padForImages([], 0, 4)).toEqual([""]);
+    expect(padForImages(["a"], 2, 0.5)).toEqual(["a", ""]);
+  });
+});
+
+describe("mergeServerPlans", () => {
+  const plan = (name: string, max: number, text: string) => ({ name, items: splitIntoThread(text, max), imagesPerPost: 4 });
+
+  it("keeps servers apart when only the cut falls elsewhere", () => {
+    const text = "a".repeat(900);
+    const plans = mergeServerPlans([plan("x.example", 500, text), plan("y.example", 600, text)], "ActivityPub");
+    expect(plans.map((p) => [p.name, p.items.map((item) => item.length)])).toEqual([
+      ["x.example", [500, 400]],
+      ["y.example", [600, 300]],
+    ]);
+  });
+
+  it("shows one plan when the posts are the same", () => {
+    const plans = mergeServerPlans([plan("x.example", 500, "hi"), plan("y.example", 600, "hi")], "ActivityPub");
+    expect(plans).toEqual([{ name: "ActivityPub", items: ["hi"], imagesPerPost: 4 }]);
+    expect(mergeServerPlans([], "ActivityPub")).toEqual([]);
+  });
+});
 
 describe("splitIntoThread", () => {
   it("keeps a short post as one item", () => {

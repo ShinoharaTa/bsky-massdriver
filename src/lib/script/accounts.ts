@@ -2,7 +2,7 @@ import { browser } from "$app/environment";
 import type { AtpSessionData } from "@atproto/api";
 import { translate } from "../i18n";
 
-export type Platform = "bluesky" | "nostr";
+export type Platform = "bluesky" | "nostr" | "mastodon";
 
 export type BlueskyStoredAccount = {
   id: string;
@@ -19,9 +19,23 @@ export type NostrStoredAccount = {
   pubkey: string;
 };
 
-export type StoredAccount = BlueskyStoredAccount | NostrStoredAccount;
+/** A Mastodon-API account (Mastodon, and servers that speak the same API) reached over ActivityPub */
+export type MastodonStoredAccount = {
+  id: string;
+  /** user@instance */
+  handle: string;
+  platform: "mastodon";
+  /** https origin of the instance, e.g. https://mastodon.social */
+  instance: string;
+  accessToken: string;
+  avatar?: string | null;
+};
+
+export type StoredAccount = BlueskyStoredAccount | NostrStoredAccount | MastodonStoredAccount;
 
 export const MAX_ACCOUNTS = 10;
+/** ?tab= value that opens the ActivityPub form on /login and /account */
+export const ACTIVITYPUB_TAB = "activitypub";
 const ACCOUNTS_KEY = "accounts";
 const ACTIVE_ACCOUNT_KEY = "activeAccountId";
 const LEGACY_SESSION_KEY = "sess";
@@ -39,7 +53,7 @@ export function readAccounts(): StoredAccount[] {
 }
 
 function migrateAccountRecord(raw: Record<string, unknown>): StoredAccount {
-  if (raw.platform === "bluesky" || raw.platform === "nostr") {
+  if (raw.platform === "bluesky" || raw.platform === "nostr" || raw.platform === "mastodon") {
     return raw as unknown as StoredAccount;
   }
   return { ...raw, platform: "bluesky" } as unknown as StoredAccount;
@@ -119,4 +133,29 @@ export function isBlueskyAccount(account: StoredAccount): account is BlueskyStor
 
 export function isNostrAccount(account: StoredAccount): account is NostrStoredAccount {
   return account.platform === "nostr";
+}
+
+export function isMastodonAccount(account: StoredAccount): account is MastodonStoredAccount {
+  return account.platform === "mastodon";
+}
+
+/** Short name, for badges next to a handle */
+export function platformLabel(platform: Platform): string {
+  if (platform === "nostr") return "Nostr";
+  if (platform === "mastodon") return "Masto";
+  return "Bsky";
+}
+
+/** Full name, as used on the sign-in tabs and in explanations */
+export function platformName(platform: Platform): string {
+  if (platform === "nostr") return "Nostr";
+  if (platform === "mastodon") return "ActivityPub";
+  return "Bluesky";
+}
+
+/** Letter shown when an account has no picture. The service is told apart by color or a mark, not by this letter. */
+export function accountInitial(account: StoredAccount): string {
+  // A Nostr account without a profile name has its key as the handle: the letter would always be "n"
+  if (account.platform === "nostr" && account.handle.startsWith("npub1")) return "N";
+  return ([...account.handle][0] || "?").toUpperCase();
 }

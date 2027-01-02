@@ -5,6 +5,7 @@
   import Icon from "./Icon.svelte";
   import { getStoredAccounts, type StoredAccount } from "../lib/script/bsky";
   import { avatars as accountAvatars, loadAvatars } from "../stores/avatars";
+  import { accountInitial } from "../lib/script/accounts";
   import { t, type MessageKey } from "../lib/i18n";
 
   const navItems: { href: string; icon: string; labelKey: MessageKey }[] = [
@@ -61,8 +62,8 @@
             class="sidebar-avatar-img"
           />
         {:else}
-          <div class="sidebar-avatar-fallback" class:nostr-fb={account.platform === "nostr"}>
-            {account.platform === "nostr" ? "N" : account.handle.slice(0, 1).toUpperCase()}
+          <div class="sidebar-avatar-fallback" class:nostr-fb={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>
+            {accountInitial(account)}
           </div>
         {/if}
         <span>@{account.handle}</span>

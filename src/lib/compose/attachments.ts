@@ -16,4 +16,6 @@ export type AttachmentItem = {
   alt: string;
 };
 
-export const MAX_ATTACHMENTS = 4;
+// Bluesky takes up to 10 images in one post (gallery embed), most Mastodon servers 4.
+// Past that, the images continue in the following posts of a thread (Nostr takes them all in one note).
+export const MAX_ATTACHMENTS = 20;

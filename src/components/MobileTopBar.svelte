@@ -2,6 +2,7 @@
   import { afterNavigate } from "$app/navigation";
   import { getStoredAccounts, type StoredAccount } from "../lib/script/bsky";
   import { avatars as accountAvatars, loadAvatars } from "../stores/avatars";
+  import { accountInitial } from "../lib/script/accounts";
   import { t } from "../lib/i18n";
 
   let accounts: StoredAccount[] = $state([]);
@@ -30,8 +31,8 @@
           class="topbar-avatar"
         />
       {:else}
-        <div class="topbar-avatar-fallback" class:nostr-fb={account.platform === "nostr"}>
-          {account.platform === "nostr" ? "N" : account.handle.slice(0, 1).toUpperCase()}
+        <div class="topbar-avatar-fallback" class:nostr-fb={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>
+          {accountInitial(account)}
         </div>
       {/if}
     {/each}

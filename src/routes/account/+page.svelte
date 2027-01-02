@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "../../components/Icon.svelte";
+  import MastodonLoginForm from "../../components/MastodonLoginForm.svelte";
   import {
     getProfileForAccount,
     getStoredAccounts,
@@ -9,7 +10,14 @@
     removeStoredAccount,
     type StoredAccount,
   } from "../../lib/script/bsky";
-  import { addAccount, MAX_ACCOUNTS, type NostrStoredAccount } from "../../lib/script/accounts";
+  import {
+    accountInitial,
+    ACTIVITYPUB_TAB,
+    addAccount,
+    MAX_ACCOUNTS,
+    platformName,
+    type NostrStoredAccount,
+  } from "../../lib/script/accounts";
   import {
     deriveNostrKeys,
     getNostrRelays,
@@ -19,6 +27,7 @@
     MEDIA_SERVERS,
     DEFAULT_RELAYS,
   } from "../../lib/script/nostr";
+  import { describeError } from "../../lib/script/errors";
   import { isLoading, setMessage } from "../../stores/MassDriver";
   import { t } from "../../lib/i18n";
 
@@ -36,7 +45,7 @@
   let relayText = $state("");
   let mediaServer = $state("");
 
-  type AddMode = "bluesky" | "nostr";
+  type AddMode = "bluesky" | "nostr" | "mastodon";
   let addMode: AddMode = $state("bluesky");
 
   async function loadAccounts() {
@@ -56,6 +65,7 @@
   }
 
   onMount(async () => {
+    if (new URLSearchParams(location.search).get("tab") === ACTIVITYPUB_TAB) addMode = "mastodon";
     const ok = await hasSession();
     if (!ok) return;
     await loadAccounts();
@@ -73,8 +83,8 @@
       bskyPassword = "";
       setMessage($t("account.blueskyAdded"), "success");
       await loadAccounts();
-    } catch (error: any) {
-      bskyError = String(error);
+    } catch (error) {
+      bskyError = describeError(error);
     } finally {
       $isLoading = false;
     }
@@ -103,8 +113,8 @@
       nostrNsec = "";
       setMessage($t("account.nostrAdded"), "success");
       loadAccounts();
-    } catch (error: any) {
-      nostrError = String(error);
+    } catch (error) {
+      nostrError = describeError(error);
     }
   }
 
@@ -138,10 +148,6 @@
     setMessage($t("account.deleted"), "success");
   }
 
-  function platformLabel(account: StoredAccount): string {
-    return account.platform === "nostr" ? "Nostr" : "Bluesky";
-  }
-
   let hasNostrAccounts = $derived(accounts.some((a) => a.platform === "nostr"));
 </script>
 
@@ -161,13 +167,13 @@
           {#if accountAvatars[account.id]}
             <img src={accountAvatars[account.id] ?? ""} alt={account.handle} class="account-avatar-img" />
           {:else}
-            <div class="account-avatar-fallback" class:nostr={account.platform === "nostr"}>
-              {account.platform === "nostr" ? "N" : account.handle.slice(0, 1).toUpperCase()}
+            <div class="account-avatar-fallback" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>
+              {accountInitial(account)}
             </div>
           {/if}
           <div class="existing-account-info">
             <div class="existing-account-handle">
-              <span class="platform-badge" class:nostr={account.platform === "nostr"}>{platformLabel(account)}</span>
+              <span class="platform-badge" class:nostr={account.platform === "nostr"} class:masto={account.platform === "mastodon"}>{platformName(account.platform)}</span>
               @{account.handle}
             </div>
             <div class="existing-account-status">{$t("account.saved")}</div>
@@ -195,6 +201,11 @@
       class:active={addMode === "nostr"}
       onclick={() => addMode = "nostr"}
     >Nostr</button>
+    <button
+      class="mode-tab"
+      class:active={addMode === "mastodon"}
+      onclick={() => addMode = "mastodon"}
+    >ActivityPub</button>
   </div>
 
   {#if addMode === "bluesky"}
@@ -232,6 +243,10 @@
           <button type="submit" class="btn btn-primary">{$t("common.login")}</button>
         </div>
       </form>
+    </div>
+  {:else if addMode === "mastodon"}
+    <div class="card" style="margin-top: 6px">
+      <MastodonLoginForm />
     </div>
   {:else}
     <div class="card" style="margin-top: 6px">

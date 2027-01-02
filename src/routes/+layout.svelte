@@ -16,7 +16,7 @@
   let { children }: { children: Snippet } = $props();
   const webManifestLink = pwaInfo ? pwaInfo.webManifest.linkTag : "";
 
-  const standaloneRoutes = ["/login", "/information", "/share"];
+  const standaloneRoutes = ["/login", "/information", "/share", "/oauth/mastodon"];
   let isStandalone = $derived(standaloneRoutes.includes(page.url.pathname));
 
   onMount(async () => {

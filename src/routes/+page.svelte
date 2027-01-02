@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
+  import { get } from "svelte/store";
   import { page } from "$app/state";
   import { goto, afterNavigate } from "$app/navigation";
   import { v4 as uuidv4 } from "uuid";
-  import { preprocessImage } from "../lib/script/image";
+  import { BLUESKY_IMAGE_CONFIG, preprocessImage, type ImagePreprocessConfig } from "../lib/script/image";
   import {
     clearPendingShare,
     composeShareText,
@@ -12,6 +13,7 @@
     type PendingShare,
   } from "../lib/share/pendingShare";
   import {
+    BSKY_IMAGES_PER_POST,
     getStoredAccounts,
     hasSession,
     fetchQuotePreview,
@@ -22,7 +24,15 @@
     type PostLinkCardInput,
     type StoredAccount,
   } from "../lib/script/bsky";
-  import { publishToAccounts, extractHashtags } from "../lib/script/posting";
+  import { isMastodonAccount, platformName } from "../lib/script/accounts";
+  import { describeError } from "../lib/script/errors";
+  import {
+    DEFAULT_MASTODON_LIMITS,
+    getMastodonLimits,
+    planMastodonThread,
+    type MastodonLimits,
+  } from "../lib/script/mastodon";
+  import { publishToAccounts, extractHashtags, isPostedPartUnchanged } from "../lib/script/posting";
   import {
     BSKY_MAX_GRAPHEMES,
     countGraphemes,
@@ -35,10 +45,12 @@
     textAfterSending,
     trimPostContent,
   } from "../lib/compose/text";
-  import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
+  import { planSend, recordResults } from "../lib/compose/delivery";
+  import { joinForSinglePost, mergeServerPlans, padForImages, splitIntoThread, type ThreadPlan } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
   import { MAX_ATTACHMENTS, type AttachmentItem } from "../lib/compose/attachments";
   import { isLoading, urlQuery, setMessage } from "../stores/MassDriver";
+  import { delivery } from "../stores/delivery";
   import { loadAvatars } from "../stores/avatars";
   import Icon from "../components/Icon.svelte";
   import AccountPicker from "../components/AccountPicker.svelte";
@@ -69,7 +81,8 @@
   let attachments: AttachmentItem[] = $state([]);
   let accounts: StoredAccount[] = $state([]);
   let selectedAccountIds: string[] = $state([]);
-  let lastPostResults: MultiPostResult[] = $state([]);
+  // Coming back from another screen, unfinished sends are shown again
+  let resultsOpen = $state(get(delivery).session !== null);
   let isSubmitting = $state(false);
   // While sending, `text` and `attachments` stay as sent; what the user adds waits here
   let typedWhileSending: string | null = $state(null);
@@ -120,8 +133,66 @@
   // What Bluesky gets: the quoted URL leaves the text, and anything over 300 becomes a thread
   const blueskyText = $derived(quoteTarget && firstUrl ? removeUrlFromText(postText, firstUrl) : postText);
   const threadItems = $derived(hasBlueskyTarget ? splitIntoThread(blueskyText) : [postText]);
-  const isThread = $derived(threadItems.length > 1);
-  const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
+  const fullText = $derived(joinForSinglePost(postText));
+
+  // Each Mastodon server has its own limits; until they arrive, Mastodon's defaults stand in
+  let mastodonLimits: Record<string, MastodonLimits> = $state({});
+  const mastodonInstances = $derived([
+    ...new Set(
+      accounts
+        .filter(isMastodonAccount)
+        .filter((a) => selectedAccountIds.includes(a.id))
+        .map((a) => a.instance)
+    ),
+  ]);
+  $effect(() => {
+    for (const instance of mastodonInstances) {
+      void getMastodonLimits(instance).then((limits) => (mastodonLimits[instance] = limits));
+    }
+  });
+  const mastodonTargets = $derived(
+    mastodonInstances.map((instance) => ({ instance, limits: mastodonLimits[instance] ?? DEFAULT_MASTODON_LIMITS }))
+  );
+
+  // How each selected service would post this, by its own limits. Nostr always takes one note.
+  const threadPlans = $derived.by((): ThreadPlan[] => {
+    const plans: ThreadPlan[] = [];
+    if (hasBlueskyTarget) {
+      plans.push({
+        name: platformName("bluesky"),
+        items: padForImages(threadItems, readyAttachments.length, BSKY_IMAGES_PER_POST),
+        imagesPerPost: BSKY_IMAGES_PER_POST,
+      });
+    }
+    const servers = mastodonTargets.map(({ instance, limits }) => ({
+      name: new URL(instance).host,
+      items: planMastodonThread(fullText, readyAttachments.length, limits),
+      imagesPerPost: limits.maxMediaAttachments,
+    }));
+    return [...plans, ...mergeServerPlans(servers, platformName("mastodon"))];
+  });
+  const splitPlans = $derived(threadPlans.filter((plan) => plan.items.length > 1));
+  const isThread = $derived(splitPlans.length > 0);
+  const hasSeveralPlatforms = $derived(
+    new Set(accounts.filter((a) => selectedAccountIds.includes(a.id)).map((a) => a.platform)).size > 1 ||
+      threadPlans.length > 1
+  );
+  const threadBadge = $derived([...new Set(splitPlans.map((plan) => plan.items.length))].join(" / "));
+  const imageLimitNote = $derived(
+    splitPlans
+      .filter((plan) => readyAttachments.length > plan.imagesPerPost)
+      .map((plan) => $t("compose.imagesPerPost", { name: plan.name, count: plan.imagesPerPost }))
+      .join($t("compose.listSeparator"))
+  );
+
+  // The counter follows Bluesky; without it, the strictest of the selected Mastodon servers
+  const counter = $derived.by(() => {
+    const strictest = mastodonTargets.map((s) => s.limits).sort((a, b) => a.maxCharacters - b.maxCharacters)[0];
+    if (!hasBlueskyTarget && !strictest) return null;
+    const max = hasBlueskyTarget ? BSKY_MAX_GRAPHEMES : strictest.maxCharacters;
+    const items = hasBlueskyTarget ? threadItems : splitIntoThread(fullText, max);
+    return { count: countGraphemes(items[items.length - 1] ?? ""), max };
+  });
   const canPost = $derived(
     !isSendBlocked(isSubmitting, typedWhileSending) &&
       selectedAccountIds.length > 0 &&
@@ -398,10 +469,17 @@
   // Posting
   // ---------------------------------------------------------------------------
 
-  async function submitForm(targetIds: string[] = selectedAccountIds) {
+  function submissionKey() {
+    return JSON.stringify([postText, readyAttachments.map((item) => item.id)]);
+  }
+
+  // Every way to send comes through here (button, Ctrl + Enter, retry), so all of them continue a
+  // partly posted thread instead of posting its start again.
+  async function submitForm(retryIds?: string[]) {
     if (isSubmitting) return;
+    const requestedIds = retryIds ?? selectedAccountIds;
     if (!postText.length && readyAttachments.length === 0) return;
-    if (!targetIds.length) {
+    if (!requestedIds.length) {
       setMessage($t("compose.selectAccount"), "warning");
       return;
     }
@@ -420,30 +498,47 @@
     isSubmitting = true;
     $isLoading = true;
     try {
-      const hashtags = extractHashtags(postText);
-      const images = readyAttachments.flatMap((item): PostImageInput[] =>
-        item.processedFile && item.width !== null && item.height !== null
-          ? [{ file: item.processedFile, width: item.width, height: item.height, alt: item.alt || "" }]
-          : []
+      const contentKey = submissionKey();
+      const imageIds = readyAttachments.map((item) => item.id);
+      const plan = await planSend(
+        $delivery.session,
+        requestedIds,
+        contentKey,
+        (id, progress) => isPostedPartUnchanged(id, { items: threadItems, fullText, imageIds }, progress),
+        retryIds !== undefined
       );
+      if (plan.kind !== "send") {
+        resultsOpen = true;
+        setMessage($t(plan.kind === "changed" ? "error.thread.changed" : "compose.alreadyPosted"), "warning");
+        return;
+      }
+
+      const hashtags = extractHashtags(postText);
       const card = await buildLinkCardInput();
       const results = await publishToAccounts(
         {
           items: threadItems,
-          fullText: joinForSinglePost(postText),
-          images,
+          fullText,
+          imagesFor: readyAttachments.length > 0 ? imagesForPlatform : undefined,
           linkCard: card,
           quote: quoteTarget,
         },
-        targetIds
+        plan.accountIds,
+        plan.resume
       );
-      // On a retry, keep the earlier successes on screen and replace only the retried rows
-      lastPostResults = mergeResults(lastPostResults, results, targetIds);
+      const session = recordResults($delivery.session, contentKey, results, plan.continues);
+      // On a retry, keep the earlier successes on screen and replace only the retried rows.
+      // For a new post, keep only the threads that are still waiting to go on.
+      const kept = $delivery.results.filter((r) => plan.continues || session?.failed[r.accountId]);
+      $delivery = { session, results: mergeResults(kept, results) };
+      resultsOpen = true;
       saveHashtagHistory(hashtags);
 
       const successCount = results.filter((item) => item.success).length;
       if (successCount === results.length) {
         setMessage($t("compose.postSuccess", { success: successCount, total: results.length }), "success");
+        // Another account still needs the text and images for its retry
+        if ($delivery.session) return;
         text = "";
         dismissedCardUrl = null;
         clearDraft();
@@ -465,7 +560,7 @@
         setMessage($t("compose.postFailed", { reason }), "error");
       }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : $t("common.unknownError");
+      const reason = describeError(err);
       setMessage($t("compose.postFailed", { reason }), "error");
     } finally {
       restoreTypedWhileSending(sentText);
@@ -474,10 +569,13 @@
     }
   }
 
-  function mergeResults(previous: MultiPostResult[], next: MultiPostResult[], targetIds: string[]) {
-    const isRetry = previous.some((r) => !r.success && targetIds.includes(r.accountId));
-    if (!isRetry) return next;
-    return previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r);
+  function mergeResults(previous: MultiPostResult[], next: MultiPostResult[]) {
+    const added = next.filter((n) => !previous.some((r) => r.accountId === n.accountId));
+    return [...previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r), ...added];
+  }
+
+  function forgetDelivery() {
+    $delivery = { session: null, results: [] };
   }
 
   function restoreTypedWhileSending(sentText: string) {
@@ -631,7 +729,7 @@
     dismissedCardUrl = null;
     clearDraft();
     clearAttachments();
-    lastPostResults = [];
+    forgetDelivery();
     textareaElement?.focus();
   }
 
@@ -674,7 +772,7 @@
 
     const incoming = files.slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length));
     if (incoming.length < files.length) {
-      setMessage($t("compose.imageLimit"), "warning");
+      setMessage($t("compose.imageLimit", { max: MAX_ATTACHMENTS }), "warning");
     }
     const placeholders: AttachmentItem[] = incoming.map((file) => ({
       id: crypto.randomUUID(),
@@ -702,7 +800,8 @@
           if (!result.ok) {
             return {
               ...item,
-              status: "error" as const,
+              // Not fitting Bluesky's limits is no reason to keep the image from the other services
+              status: result.unusable ? ("error" as const) : ("ready" as const),
               errorMessage: result.error,
               processedSize: result.bytes,
               width: result.width,
@@ -723,7 +822,39 @@
             convertedFrom: result.convertedFrom,
           };
         });
-        if (!result.ok) setMessage(result.error, "error");
+        if (!result.ok && result.unusable) setMessage(result.error, "error");
+      })
+    );
+  }
+
+  // The same photos, prepared again from the original for another platform's limits
+  // (e.g. sharper WebP for Nostr, larger files for Mastodon). Cached per attachment and settings.
+  // Throws when an image can't be made to fit: another platform's version is never sent in its place.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not UI state
+  const variantCache = new Map<string, Promise<PostImageInput>>();
+
+  async function imagesForPlatform(config: ImagePreprocessConfig): Promise<PostImageInput[]> {
+    const key = JSON.stringify(config);
+    return Promise.all(
+      readyAttachments.map(async (item): Promise<PostImageInput> => {
+        const alt = item.alt || "";
+        const { id, processedFile, width, height } = item;
+        // The preview was made with Bluesky's settings already
+        if (config === BLUESKY_IMAGE_CONFIG && processedFile && width && height) {
+          return { id, file: processedFile, width, height, alt };
+        }
+        const cacheKey = `${id}:${key}`;
+        let pending = variantCache.get(cacheKey);
+        if (!pending) {
+          pending = preprocessImage(item.originalFile, config).then((result) => {
+            if (!result.ok) throw new Error(result.error);
+            return { id, file: result.file, width: result.width, height: result.height };
+          });
+          pending.catch(() => variantCache.delete(cacheKey));
+          variantCache.set(cacheKey, pending);
+        }
+        // ALT may have changed since the variant was made
+        return { ...(await pending), alt };
       })
     );
   }
@@ -741,6 +872,7 @@
   function clearAttachments() {
     for (const attachment of attachments) URL.revokeObjectURL(attachment.previewUrl);
     attachments = [];
+    variantCache.clear();
   }
 
   function onWindowClick(event: MouseEvent) {
@@ -761,11 +893,12 @@
       status={draftSaved ? $t("compose.draftSaved") : ""}
     />
 
-    {#if lastPostResults.length > 0}
+    {#if resultsOpen && $delivery.results.length > 0}
       <PostResultPanel
-        results={lastPostResults}
-        onDismiss={() => (lastPostResults = [])}
+        results={$delivery.results}
+        onDismiss={() => (resultsOpen = false)}
         onRetry={retryFailed}
+        onStartOver={forgetDelivery}
         retrying={isSubmitting}
       />
     {/if}
@@ -821,11 +954,23 @@
       ></textarea>
 
       {#if isThread}
-        <ThreadPreview items={threadItems} />
+        <ThreadPreview plans={splitPlans} named={hasSeveralPlatforms} manualBreaks={hasBlueskyTarget} />
       {/if}
 
       {#if attachments.length > 0}
         <AttachmentGrid {attachments} onRemove={removeAttachment} onAltChange={updateAttachmentAlt} />
+        {#if imageLimitNote}
+          <p class="composer-note">{$t("compose.imagesSplit", { limits: imageLimitNote })}</p>
+        {/if}
+        {#if hasBlueskyTarget}
+          {#each attachments as item, index (item.id)}
+            {#if item.status === "ready" && item.errorMessage}
+              <p class="composer-note warn" role="alert">
+                {$t("compose.blueskyImageFailed", { n: index + 1, reason: item.errorMessage })}
+              </p>
+            {/if}
+          {/each}
+        {/if}
       {/if}
       {#if quoteTarget}
         <QuotePreview quote={quotePreview} loading={quoteLoading} onRemove={removeLinkCard} />
@@ -910,10 +1055,10 @@
         </div>
       </div>
       {#if isThread}
-        <span class="thread-badge">{$t("thread.badge", { count: threadItems.length })}</span>
+        <span class="thread-badge">{$t("thread.badge", { count: threadBadge })}</span>
       {/if}
-      {#if hasBlueskyTarget}
-        <CharRing count={lastItemCount} max={BSKY_MAX_GRAPHEMES} />
+      {#if counter}
+        <CharRing count={counter.count} max={counter.max} />
       {/if}
       <button
         type="button"
@@ -1000,6 +1145,9 @@
     font-size: var(--font-2xs);
     color: var(--muted);
   }
+  .composer-note.warn {
+    color: var(--danger);
+  }
   .tags {
     margin-top: auto;
     display: flex;
@@ -1040,6 +1188,7 @@
     min-width: 0;
   }
   .tool {
+    flex-shrink: 0;
     width: 44px;
     height: 44px;
     border-radius: 12px;
@@ -1127,6 +1276,27 @@
   }
   .menu .danger {
     color: var(--danger);
+  }
+
+  /* Keep the buttons at full size on a phone: the composer already says how many posts there will be */
+  @media (max-width: 479px) {
+    .thread-badge {
+      display: none;
+    }
+  }
+  @media (max-width: 359px) {
+    .action-bar {
+      gap: 4px;
+    }
+    .tools {
+      gap: 0;
+    }
+    .post {
+      padding: 0 14px;
+    }
+    .post :global(svg) {
+      display: none;
+    }
   }
 
   @media (max-width: 767px) {
