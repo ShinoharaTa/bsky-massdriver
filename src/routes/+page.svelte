@@ -29,10 +29,11 @@
     findFirstUrl,
     insertAtSelection,
     insertHashtagAt,
+    isSendBlocked,
     parseBskyPostUrl,
     removeUrlFromText,
+    textAfterSending,
     trimPostContent,
-    unsentText,
   } from "../lib/compose/text";
   import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
@@ -122,7 +123,7 @@
   const isThread = $derived(threadItems.length > 1);
   const lastItemCount = $derived(countGraphemes(threadItems[threadItems.length - 1] ?? ""));
   const canPost = $derived(
-    !isSubmitting &&
+    !isSendBlocked(isSubmitting, typedWhileSending) &&
       selectedAccountIds.length > 0 &&
       (postText.length > 0 || readyAttachments.length > 0) &&
       !hasProcessingAttachments &&
@@ -413,6 +414,8 @@
       return;
     }
 
+    // Retry and Ctrl + Enter do not look at canPost
+    if (isSendBlocked(isSubmitting, typedWhileSending)) return;
     const sentText = text;
     isSubmitting = true;
     $isLoading = true;
@@ -482,12 +485,12 @@
       // Changing the value now would break the IME conversion and leave its characters twice
       textareaElement?.addEventListener(
         "compositionend",
-        () => setTimeout(() => restoreTypedWhileSending(sentText)),
+        // A microtask, so that a tap that ends the conversion already sees the whole text
+        () => queueMicrotask(() => restoreTypedWhileSending(sentText)),
         { once: true }
       );
     } else if (typedWhileSending !== null) {
-      // `text` is only changed by a successful post, which clears it
-      text = text === sentText ? typedWhileSending : unsentText(sentText, typedWhileSending);
+      text = textAfterSending(sentText, text, typedWhileSending);
       typedWhileSending = null;
       saveDraft();
     }
@@ -624,6 +627,7 @@
   function clearComposer() {
     menuOpen = false;
     text = "";
+    typedWhileSending = null;
     dismissedCardUrl = null;
     clearDraft();
     clearAttachments();

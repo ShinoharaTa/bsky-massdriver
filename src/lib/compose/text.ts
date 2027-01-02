@@ -115,3 +115,14 @@ export function removeUrlFromText(text: string, url: string): string {
 export function unsentText(sent: string, current: string): string {
   return current.startsWith(sent) ? current.slice(sent.length).trimStart() : current;
 }
+
+// The composer text once sending is over. A successful post clears the text, a failed one leaves it as sent.
+export function textAfterSending(sent: string, text: string, typed: string): string {
+  return text === sent ? typed : unsentText(sent, typed);
+}
+
+// Text typed while sending can outlive the sending itself (an IME conversion is still open). Until it is
+// merged back, the text to post is out of date, so nothing may be sent.
+export function isSendBlocked(isSubmitting: boolean, typedWhileSending: string | null): boolean {
+  return isSubmitting || typedWhileSending !== null;
+}
