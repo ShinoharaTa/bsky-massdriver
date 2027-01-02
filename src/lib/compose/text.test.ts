@@ -8,6 +8,7 @@ import {
   parseBskyPostUrl,
   removeUrlFromText,
   trimPostContent,
+  unsentText,
 } from "./text";
 
 describe("countGraphemes", () => {
@@ -107,5 +108,21 @@ describe("removeUrlFromText", () => {
     expect(removeUrlFromText("これ見て https://bsky.app/x 面白い", "https://bsky.app/x")).toBe("これ見て 面白い");
     expect(removeUrlFromText("感想\nhttps://bsky.app/x", "https://bsky.app/x")).toBe("感想");
     expect(removeUrlFromText("https://bsky.app/x", "https://bsky.app/x")).toBe("");
+  });
+});
+
+describe("unsentText", () => {
+  it("is empty when nothing was added while sending", () => {
+    expect(unsentText("送った文", "送った文")).toBe("");
+    expect(unsentText("送った文", "送った文\n")).toBe("");
+    expect(unsentText("送った文", "")).toBe("");
+  });
+  it("keeps only what was added after the sent text", () => {
+    expect(unsentText("送った文", "送った文次の文")).toBe("次の文");
+    expect(unsentText("送った文", "送った文\n\n次の文\n続き")).toBe("次の文\n続き");
+  });
+  it("keeps everything when the sent text itself was edited", () => {
+    expect(unsentText("送った文", "先頭に送った文")).toBe("先頭に送った文");
+    expect(unsentText("送った文", "送ったぶん")).toBe("送ったぶん");
   });
 });

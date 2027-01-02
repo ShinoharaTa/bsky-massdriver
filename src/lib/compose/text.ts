@@ -109,3 +109,9 @@ export function removeUrlFromText(text: string, url: string): string {
   const joiner = before && after && !/\n$/u.test(before) && !/^\n/u.test(after) ? " " : "";
   return trimPostContent(`${before}${joiner}${after}`);
 }
+
+// What is still to be posted when the text was edited while it was being sent: text added at the end
+// becomes the next post; after any other edit everything stays, so nothing typed is thrown away.
+export function unsentText(sent: string, current: string): string {
+  return current.startsWith(sent) ? current.slice(sent.length).trimStart() : current;
+}

@@ -32,6 +32,7 @@
     parseBskyPostUrl,
     removeUrlFromText,
     trimPostContent,
+    unsentText,
   } from "../lib/compose/text";
   import { joinForSinglePost, splitIntoThread } from "../lib/compose/thread";
   import { fetchCardImage, fetchLinkCard, type LinkCard } from "../lib/compose/linkCard";
@@ -69,6 +70,10 @@
   let selectedAccountIds: string[] = $state([]);
   let lastPostResults: MultiPostResult[] = $state([]);
   let isSubmitting = $state(false);
+  // While sending, `text` and `attachments` stay as sent; what the user adds waits here
+  let typedWhileSending: string | null = $state(null);
+  let filesWhileSending: File[] = [];
+  let isComposing = false;
   let sheetOpen = $state(false);
   let menuOpen = $state(false);
   let draftSaved = $state(false);
@@ -132,8 +137,9 @@
     clearTimeout(draftTimer);
     draftSaved = false;
     draftTimer = setTimeout(() => {
-      localStorage.setItem(DRAFT_KEY, text);
-      draftSaved = text.trim().length > 0;
+      const current = typedWhileSending ?? text;
+      localStorage.setItem(DRAFT_KEY, current);
+      draftSaved = current.trim().length > 0;
     }, 500);
   }
 
@@ -407,6 +413,7 @@
       return;
     }
 
+    const sentText = text;
     isSubmitting = true;
     $isLoading = true;
     try {
@@ -458,6 +465,7 @@
       const reason = err instanceof Error ? err.message : $t("common.unknownError");
       setMessage($t("compose.postFailed", { reason }), "error");
     } finally {
+      restoreTypedWhileSending(sentText);
       isSubmitting = false;
       $isLoading = false;
     }
@@ -467,6 +475,26 @@
     const isRetry = previous.some((r) => !r.success && targetIds.includes(r.accountId));
     if (!isRetry) return next;
     return previous.map((r) => next.find((n) => n.accountId === r.accountId) ?? r);
+  }
+
+  function restoreTypedWhileSending(sentText: string) {
+    if (typedWhileSending !== null && isComposing) {
+      // Changing the value now would break the IME conversion and leave its characters twice
+      textareaElement?.addEventListener(
+        "compositionend",
+        () => setTimeout(() => restoreTypedWhileSending(sentText)),
+        { once: true }
+      );
+    } else if (typedWhileSending !== null) {
+      // `text` is only changed by a successful post, which clears it
+      text = text === sentText ? typedWhileSending : unsentText(sentText, typedWhileSending);
+      typedWhileSending = null;
+      saveDraft();
+    }
+    const files = filesWhileSending;
+    filesWhileSending = [];
+    // After the caller has finished sending
+    if (files.length) void tick().then(() => addFiles(files));
   }
 
   function retryFailed(accountIds: string[]) {
@@ -539,7 +567,7 @@
   }
 
   $effect(() => {
-    void text;
+    void (typedWhileSending ?? text);
     tick().then(autosize);
   });
 
@@ -635,6 +663,10 @@
 
   async function addFiles(files: File[]) {
     if (!files.length) return;
+    if (isSubmitting) {
+      filesWhileSending.push(...files);
+      return;
+    }
 
     const incoming = files.slice(0, Math.max(0, MAX_ATTACHMENTS - attachments.length));
     if (incoming.length < files.length) {
@@ -760,7 +792,13 @@
       />
       <textarea
         bind:this={textareaElement}
-        bind:value={text}
+        bind:value={
+          () => typedWhileSending ?? text,
+          (value) => {
+            if (isSubmitting || typedWhileSending !== null) typedWhileSending = value;
+            else text = value;
+          }
+        }
         class="composer-input"
         aria-label={$t("compose.placeholder")}
         placeholder={$t("compose.placeholder")}
@@ -769,6 +807,8 @@
           syncCursorFromTextarea();
           saveDraft();
         }}
+        oncompositionstart={() => (isComposing = true)}
+        oncompositionend={() => (isComposing = false)}
         onclick={syncCursorFromTextarea}
         onkeyup={syncCursorFromTextarea}
         onselect={syncCursorFromTextarea}
@@ -1053,6 +1093,15 @@
     display: flex;
     flex-direction: column;
     z-index: 30;
+  }
+  /* Too wide to open from the button on a phone: line it up with the bar instead */
+  @media (max-width: 479px) {
+    .more {
+      position: static;
+    }
+    .menu {
+      bottom: 60px;
+    }
   }
   .menu button {
     display: flex;
